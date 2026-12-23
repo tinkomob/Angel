@@ -4,14 +4,17 @@ base=Path(__file__).resolve().parents[1]
 header=b"ampf"+struct.pack("<I",4)+b"iiiimeta"+struct.pack("<II",4,0)+b"ptch"
 doc=json.loads((base/"source/instrument.json").read_text(encoding="utf-8"))
 p=doc['patcher']
-boxes=[]; lines=[]; params={}
+entries={}; boxes=[]; lines=[]; params={}
 p.update(rect=[70.,90.,908.,710.],openrect=[0.,0.,752.,169.],devicewidth=752.,openinpresentation=1,title='Angel',boxes=boxes,lines=lines,parameters=params,default_fontname='Arial')
 def box(cls,r,ins=1,outs=(),show=False,**attrs):
- i='obj-'+str(len(boxes)+1)
+ # Keep obj-19 retired so existing parameter IDs stay stable.
+ number=len(boxes)+1
+ i='obj-'+str(number if number<19 else number+1)
  obj=dict(id=i,maxclass=cls,numinlets=ins,numoutlets=len(outs),patching_rect=list(map(float,r)),**attrs)
  if outs:obj.update(outlettype=list(outs))
  if show:obj.update(presentation=1,presentation_rect=obj['patching_rect'])
- boxes.append(dict(box=obj))
+ entries[i]=dict(box=obj)
+ boxes.append(entries[i])
  return i
 def wire(a,b,o=0,i=0):lines.append(dict(patchline=dict(source=[a,o],destination=[b,i])))
 def new(t,x,y,w=100,ins=1,outs=('',)):return box('newobj',[x,y,w,21],ins,outs,text=t)
@@ -41,7 +44,6 @@ def value(n,initial,kind,**extra):
 lyric='I love you forever'
 edit=box('textedit',[13,30,308,69],1,['','int','',''],True,text=lyric,varname='Lyrics',parameter_enable=1,parameter_mappable=0,saved_attribute_attributes=value('Lyrics',lyric,3,parameter_invisible=1),bgcolor=dark,textcolor=ink,fontsize=15.,fontname='Arial',keymode=1,rounded=4.,wordwrap=1)
 params[edit]=['Lyrics','Lyrics',0]
-reset=box('textbutton',[243,131,79,23],1,['','','int'],True,text='Restart',mode=0,fontsize=11.,bgcolor=[.25,.27,.29,1],textcolor=ink,rounded=4.)
 engine=new('angelvoice11~',330,486,100,1,['signal','','',''])
 wire(edit,engine)
 overlay=box('jsui',[13,30,308,69],1,[],True,filename='angel-lyrics.js',ignoreclick=1,parameter_enable=0,border=0)
@@ -53,7 +55,6 @@ dsp=new('dspstate~',690,554,95,1,['int','float','int','int'])
 off=new('sel 0',797,554,55,2,['bang',''])
 clear=msg('activewords',790,590)
 wire(dsp,off);wire(off,clear);wire(clear,overlay)
-wire(reset,engine)
 wire(engine,count,1);wire(engine,timing,2)
 ready=new('live.thisdevice',16,185,102,1,['bang','int','int'])
 wire(ready,edit)
@@ -104,7 +105,7 @@ legatoLabel=label('Legato',603,79,64,ink,11,18,varname='legatoLabel',textjustifi
 legato=control('Legato','legato',603,102,64,0,['Off','On'],True)
 words=control('Words','different',548,102,118,0,['Same','Different'],True)
 wordlabel=label('Chord words',546,79,120,ink,11,varname='wordLabel')
-for i in [words,wordlabel]:boxes[int(i[4:])-1]['box']['hidden']=1
+for i in [words,wordlabel]:entries[i]['box']['hidden']=1
 defer=new('deferlow',12,637,74)
 sel=new('sel 0 1',96,637,69,3,['bang','bang',''])
 mono=msg('script hide Words, script hide wordLabel, script show Glide, script show Legato, script show legatoLabel',177,624,353)
@@ -134,7 +135,7 @@ out=new('plugout~',330,570,88,2,['signal','signal'])
 wire(engine,out);wire(engine,out,0,1)
 p['dependency_cache']=[dict(name='angelvoice11~.mxe64',type='mx64'),dict(name='angel-lyrics.js',type='TEXT',patcherrelativepath='.',implicit=1),dict(name='angel6.js',type='TEXT',patcherrelativepath='.',implicit=1)]
 # First in Max's box list is frontmost.
-front=[boxes[int(i[4:])-1] for i in [dice,overlay]]
+front=[entries[dice],entries[overlay]]
 boxes[:]=front+[b for b in boxes if b not in front]
 byID={entry['box']['id']:entry['box'] for entry in boxes}
 body=json.dumps(doc,ensure_ascii=False,indent=2).encode()+b'\n\0'

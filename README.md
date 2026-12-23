@@ -24,7 +24,7 @@ If the external fails to load, extract the **[Windows ZIP](https://github.com/ti
 - Syllable advances one syllable per note. The same phrase takes six notes in this mode.
 - Fit groups syllables over the notes of the clip when Reset is On. Equal word and note counts use whole words. Fit requires clip metadata and supports monophonic passages up to 128 notes. It falls back to syllable stepping when the clip map is unavailable.
 - Use Pitch to transpose by up to 24 semitones either way. Volume controls output level. Very short notes and extreme transpositions may reduce intelligibility.
-- Reset when clip ends defaults to On. Matched notes use their position within each clip pass, so a late clock update or a missed attack does not shift later words. Off continues across clip boundaries. Restart manually rewinds and releases held notes.
+- Reset when clip ends defaults to On. Matched notes use their position within each clip pass, so a late clock update or a missed attack does not shift later words. Off continues across clip boundaries.
 - Enter applies typed lyrics. The dice button replaces and applies the lyrics in the selected language. It works offline.
 - The device follows the containing track. Session launch notices can arrive after the initial MIDI attack. MIDI routed from another track does not include that track's clip metadata.
 
