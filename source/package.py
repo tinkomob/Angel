@@ -88,7 +88,7 @@ def main():
             raise ValueError(name)
         contents.setdefault(category, {})[name] = {"kind": role, "local": 1}
         dependencies.append((name, kind, body))
-    assert len(dependencies) == 3
+    assert len(dependencies) == 4
     patch["dependency_cache"] = [{"name": n, "type": t.decode(), "implicit": 1}
                                  for n, t, _ in dependencies]
     main_patch = json.dumps(doc, ensure_ascii=False, indent=2).encode() + b"\n\0"
@@ -105,8 +105,14 @@ def main():
         for name, _, data in files[1:]:
             z.writestr("Angel/" + name, data)
         z.write(ROOT / "README.md", "Angel/README.md")
+        launcher = (ROOT / "source" / "Install Modern.cmd").read_text(encoding="ascii")
+        z.writestr("Angel/Install Modern.cmd", launcher.replace("\n","\r\n"))
+        for script in ("modern.py", "install-modern.py"):
+            compile((ROOT / "source" / script).read_bytes(), script, "exec")
+            z.write(ROOT / "source" / script, "Angel/Modern/" + script)
     with zipfile.ZipFile(fallback) as z:
         assert z.testzip() is None
+        assert b"Modern\\install-modern.py" in z.read("Angel/Install Modern.cmd")
     with (OUT / "SHA256SUMS.txt").open("w", encoding="ascii", newline="\n") as f:
         for path in [OUT / "Angel.amxd", fallback]:
             print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name, sep="  ", file=f)

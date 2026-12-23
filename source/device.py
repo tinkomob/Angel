@@ -5,7 +5,7 @@ header=b"ampf"+struct.pack("<I",4)+b"iiiimeta"+struct.pack("<II",4,0)+b"ptch"
 doc=json.loads((base/"source/instrument.json").read_text(encoding="utf-8"))
 p=doc['patcher']
 entries={}; boxes=[]; lines=[]; params={}
-p.update(rect=[70.,90.,908.,710.],openrect=[0.,0.,752.,169.],devicewidth=752.,openinpresentation=1,title='Angel',boxes=boxes,lines=lines,parameters=params,default_fontname='Arial')
+p.update(is_mpe=1,rect=[70.,90.,908.,710.],openrect=[0.,0.,910.,169.],devicewidth=910.,openinpresentation=1,title='Angel',boxes=boxes,lines=lines,parameters=params,default_fontname='Arial')
 def box(cls,r,ins=1,outs=(),show=False,**attrs):
  # Keep obj-19 retired so existing parameter IDs stay stable.
  number=len(boxes)+1
@@ -22,19 +22,19 @@ def msg(t,x,y,w=85):return box('message',[x,y,w,20],2,[''],text=t)
 ink=[.89,.91,.93,1];dim=[.65,.69,.74,1];mint=[.50,.93,.81,1];bg=[.105,.115,.126,1];dark=[.058,.067,.077,1]
 def panel(x,w,color):
  box('panel',[x,0,w,169],1,(),True,bgcolor=color,rounded=0,border=0,background=1)
-panel(0,752,bg)
+panel(0,910,bg)
 panel(334,202,[.145,.154,.165,1])
 panel(678,74,[.145,.154,.165,1])
 def label(t,x,y,w,c=dim,size=10,h=16,**kw):
  return box('comment',[x,y,w,h],1,(),True,text=t,textcolor=c,fontsize=float(size),fontname='Arial',**kw)
 label('ANGEL',9,5,75,mint,14,21,fontface=1)
-label('v11',75,8,35,dim)
+label('v18',75,8,35,dim)
 timing=label('MIDI',118,7,121,mint,11,18,textjustification=1)
 label('LYRICS',269,8,55)
-label('VOICE',344,8,104,mint,10,fontface=1)
+label('TYPE',344,8,82,mint,10,fontface=1)
 label('MODE',546,8,104,mint,10,fontface=1)
 label('Enter to apply  /  Hyphen to split',10,103,176,dim,11)
-label('Contour',344,62,88);label('Effort',436,62,94)
+label('Contour',344,62,88);label('Effort',436,62,94,varname='effortLabel')
 label('Language',344,110,95);label('Phrasing',436,110,92)
 label('Reset when clip ends',10,133,132,ink,11,20)
 count=label('Preparing…',187,103,137,mint,11,18,textjustification=2)
@@ -44,7 +44,7 @@ def value(n,initial,kind,**extra):
 lyric='I love you forever'
 edit=box('textedit',[13,30,308,69],1,['','int','',''],True,text=lyric,varname='Lyrics',parameter_enable=1,parameter_mappable=0,saved_attribute_attributes=value('Lyrics',lyric,3,parameter_invisible=1),bgcolor=dark,textcolor=ink,fontsize=15.,fontname='Arial',keymode=1,rounded=4.,wordwrap=1)
 params[edit]=['Lyrics','Lyrics',0]
-engine=new('angelvoice11~',330,486,100,1,['signal','','',''])
+engine=new('angelvoice18~',330,486,100,1,['signal','','',''])
 wire(edit,engine)
 overlay=box('jsui',[13,30,308,69],1,[],True,filename='angel-lyrics.js',ignoreclick=1,parameter_enable=0,border=0)
 wire(engine,overlay,3)
@@ -77,11 +77,11 @@ def control(n,tag,x,y,w,init,items=None,tab=False):
   outs=['','']
  id=box(cls,[x,y,w,25 if tab else 21],1,outs,True,varname=n,parameter_enable=1,parameter_mappable=1,saved_attribute_attributes=attrs,fontsize=11.,**ex)
  params[id]=[n,n,0]
- pre=new('prepend '+tag,12+((vi-1)%5)*160,240+((vi-1)//5)*55,126)
+ pre=new('prepend '+tag,12+((vi-1)%5)*160,785 if tag in ('vocaltype','singer','expression') else 240+((vi-1)//5)*55,126)
  wire(id,pre);wire(pre,engine)
  return id
 auto=control('Reset when clip ends','autoreset',145,130,86,1,['Off','On'],True)
-voice=control('Personality','voice',346,30,178,0,['Male','Female','Large Male','Child','Giant Male','Mellow Female','Mellow Male','Crisp Male','The Fly','Robotoid','Martian','Colossus','Fast Fred','Old Woman','Munchkin','Troll','Nerd','Milktoast','Tipsy','Choirboy'])
+voice=control('Personality','voice',438,30,86,0,['Male','Female','Large Male','Child','Giant Male','Mellow Female','Mellow Male','Crisp Male','The Fly','Robotoid','Martian','Colossus','Fast Fred','Old Woman','Munchkin','Troll','Nerd','Milktoast','Tipsy','Choirboy'])
 style=control('Contour','style',346,81,84,2,['Natural','Monotone','Sung'])
 effort=control('Effort','effort',438,81,86,0,['Normal','Breathy','Whispered'])
 lang=control('Language','language',346,130,84,0,['English','Spanish'])
@@ -120,8 +120,8 @@ wire(lang,language);wire(language,bridge)
 params['parameterbanks']={'0':dict(index=0,name='Angel',parameters=[voice,style,effort,lang,auto,fit,pitch,vol]),'1':dict(index=1,name='Voicing',parameters=[mode,glide,legato,words,'-','-','-','-'])}
 params['inherited_shortname']=1
 midi=new('midiin',12,343,60,1,['int'])
-parse=new('midiparse',12,378,108,1,['','','','int','int','int','int','int'])
-notes=new('prepend note',12,420)
+parse=new('t i',12,378,108,1,['int'])
+notes=new('prepend midibyte',12,420,129)
 wire(midi,parse);wire(parse,notes);wire(notes,engine)
 clock=new('plugsync~',390,344,195,1,['int','int','int','float','','float','float','int','int'])
 for o,tag,x in [(0,'running',320),(6,'beat',605)]:
@@ -133,7 +133,36 @@ for o,tag,x in [(0,'running',320),(6,'beat',605)]:
  wire(pre,engine)
 out=new('plugout~',330,570,88,2,['signal','signal'])
 wire(engine,out);wire(engine,out,0,1)
-p['dependency_cache']=[dict(name='angelvoice11~.mxe64',type='mx64'),dict(name='angel-lyrics.js',type='TEXT',patcherrelativepath='.',implicit=1),dict(name='angel6.js',type='TEXT',patcherrelativepath='.',implicit=1)]
+# Append the new IDs after the existing Live parameters.
+label('VOICE',436,8,90,mint,10,fontface=1)
+kind=control('Type','vocaltype',346,30,84,0,['Default','Modern'])
+singer=control('Singer','singer',438,30,86,0,['TIGER (M)','LIEE (F)'])
+expression=control('Expression','expression',438,81,86,0,['Normal','Soft','Power'])
+expLabel=label('Expression',436,62,94,varname='expressionLabel')
+for i in [singer,expression,expLabel]:entries[i]['box']['hidden']=1
+params['parameterbanks']['1']['parameters'][4:7]=[kind,singer,expression]
+later=new('deferlow',12,714,74)
+switch=new('sel 0 1',96,714,69,3,['bang','bang',''])
+classic=msg('script hide Singer, script hide Expression, script hide expressionLabel, script show Personality, script show Effort, script show effortLabel',177,704,420)
+modern=msg('script hide Personality, script hide Effort, script hide effortLabel, script show Singer, script show Expression, script show expressionLabel',177,733,420)
+wire(ready,kind);wire(kind,later);wire(later,switch)
+wire(switch,classic);wire(switch,modern,1);wire(classic,patch);wire(modern,patch)
+# Keep existing IDs and expose two independent automation lanes.
+label('VOICE XY',762,7,90,mint,10,fontface=1)
+pad=box('jsui',[764,28,134,92],1,['float','float'],True,filename='angel-xy.js',
+        parameter_enable=0,border=0,hint='Left: dark / Right: bright. Up: more vibrato. Double-click to reset.')
+axes=[]
+for j,(name,tag,x) in enumerate([('Tone','tone',764),('Vibrato','vibrato',834)]):
+ label(('X  ' if not j else 'Y  ')+name,x-2,121,68)
+ attr=value(name,0.,0,parameter_mmin=-100.,parameter_mmax=100.,parameter_unitstyle=0,
+            parameter_steps=0,parameter_invisible=0)
+ axis=box('live.numbox',[x,138,64,19],1,['',''],True,varname=name,parameter_enable=1,
+          parameter_mappable=1,saved_attribute_attributes=attr,fontsize=11.)
+ axes.append(axis);params[axis]=[name,name,0]
+ send=new('prepend '+tag,12+160*j,826,131)
+ wire(pad,axis,j);wire(ready,axis);wire(axis,send);wire(send,engine);wire(send,pad)
+params['parameterbanks']['2']=dict(index=2,name='Voice XY',parameters=axes+['-']*6)
+p['dependency_cache']=[dict(name='angel-xy.js',type='TEXT',patcherrelativepath='.',implicit=1),dict(name='angelvoice18~.mxe64',type='mx64'),dict(name='angel-lyrics.js',type='TEXT',patcherrelativepath='.',implicit=1),dict(name='angel6.js',type='TEXT',patcherrelativepath='.',implicit=1)]
 # First in Max's box list is frontmost.
 front=[entries[dice],entries[overlay]]
 boxes[:]=front+[b for b in boxes if b not in front]
@@ -143,7 +172,7 @@ body=json.dumps(doc,ensure_ascii=False,indent=2).encode()+b'\n\0'
 if __name__=='__main__':
  for b in boxes:
   if 'presentation_rect' in b['box']:
-   x,y,w,h=b['box']['presentation_rect'];assert x+w<=752 and y+h<=169
+   x,y,w,h=b['box']['presentation_rect'];assert x+w<=910 and y+h<=169
  for l in lines:
   for key in ['source','destination']:
    obj,idx=l['patchline'][key]

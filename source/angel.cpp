@@ -1,4 +1,4 @@
-#include "voice.hpp"
+#include "modern.hpp"
 #include "ext.h"
 #include "ext_obex.h"
 #include "z_dsp.h"
@@ -6,8 +6,20 @@ using namespace angel;
 #include <string_view>
 struct Event {string_view name;double value;int velocity;};
 struct State {
- mutex lock; Player p; Settings cfg;
- Bank pending;
+ mutex lock; MidiReader midi; Player p; Settings cfg;
+ Bank pending; ModernJob job;
+ vector<Clip> pendingTake;
+ bool takeReady=false;
+ int selectedClip=-1;
+ double bpm=120;
+ bool mono=true,wordMode=true;
+ string score(){
+  if(!mono||!wordMode)return {};
+  const Region* r=map.at(p.lastBeat);
+  if(!r && map.inSession && map.session.id)r=&map.session;
+  if(!r && !map.inSession && !map.clips.empty())r=&map.clips.front();
+  return clipScore(r,bpm);
+ }
  atomic<int> milliseconds{0};
  Player::Highlights previousWords{};
  atomic<uint64_t> low{0},high{0};
@@ -15,7 +27,7 @@ struct State {
  Timeline map;
  vector<Region> edits;
  bool launched=false;
- bool ready=false;
+ bool ready=false,expand=false;
  array<Event,512> events;
  size_t count=0;
  void add(Event e){
@@ -25,7 +37,7 @@ struct State {
   events[count++]=e;
  }
 };
-struct Angel {t_pxobject obj; State* s; void* queue; void* status; void* meter; void* timing; void* ui; void* display;};
+struct Angel {t_pxobject obj; State* s; void* queue; void* timer; void* status; void* meter; void* timing; void* ui; void* display;};
 static t_class* klass;
 // Send UI changes on the Max main thread, never from the audio callback.
 static void showWords(Angel*x){
@@ -45,15 +57,76 @@ static void showTiming(Angel*x){
  atom_setlong(a+1,ms);atom_setsym(a+2,gensym("ms"));
  outlet_anything(x->timing,gensym("set"),ms?3:1,a);
 }
+static void pollModern(Angel*x){qelem_set(x->queue);}
+static void status(Angel*x,const char* text){
+ t_atom a;atom_setsym(&a,gensym(text));outlet_anything(x->status,gensym("set"),1,&a);
+}
 static void render(Angel *x){
  Settings cfg;
  {lock_guard<mutex> g(x->s->lock);cfg=x->s->cfg;}
- Bank b;b.render(cfg);
+ auto &job=x->s->job;
+ clock_unset(x->timer);
+ Bank b;bool expand=false,preview=false;
+ if(cfg.modern && !cfg.text.empty()){
+  try{
+   if(!job.active() || job.input!=ModernJob::payload(cfg)){
+    // Don't sing stale lyrics or a Default voice during inference.
+    {lock_guard<mutex> g(x->s->lock);swap(x->s->pending,b);x->s->ready=true;x->s->expand=false;x->s->takeReady=false;}
+    b=Bank{};
+    string notes;{lock_guard<mutex> g(x->s->lock);notes=x->s->score();}
+    job.launch(cfg,notes);
+    status(x,"Rendering...");
+   }else if(!job.finished && !job.previewSent && job.priority.empty() && job.score.empty()){
+    // Clip discovery can finish while the singer is still loading.
+    string notes;{lock_guard<mutex> g(x->s->lock);notes=x->s->score();}
+    if(!notes.empty())job.submit(cfg,notes,true);
+   }
+   if(job.finished){
+    string notes;
+    {lock_guard<mutex> g(x->s->lock);notes=x->s->score();}
+    if(notes.empty()||notes==job.score)return;
+    job.submit(cfg,notes);
+    status(x,"Singing...");
+   }
+   int stage=job.poll(b);
+   if(stage<2)clock_delay(x->timer,12);
+   if(!stage)return;
+   if(stage==4 || (!job.score.empty() && !job.takeSent)){
+    if(stage==2||stage==4){
+     {lock_guard<mutex> g(x->s->lock);
+      x->s->pendingTake.swap(b.whole[10]);x->s->takeReady=true;}
+     status(x,"Phrase ready");
+    }else status(x,"Word playback");
+    clock_delay(x->timer,12);
+    return;
+   }
+   if(stage==2)clock_delay(x->timer,12);
+   preview=stage==1;
+   expand=!preview&&job.previewSent;
+   b.style=cfg.style;
+  }catch(const std::exception& e){
+   if(!job.score.empty()){
+    job.finished=true;status(x,"Word playback");
+    object_error((t_object*)x,"Using word playback: %s",e.what());return;
+   }
+   job.cancel();status(x,"Modern unavailable");
+   object_error((t_object*)x,"Modern: %s",e.what());return;
+  }
+ }else{
+  job.cancel();
+  {lock_guard<mutex> g(x->s->lock);x->s->takeReady=false;}
+  if(!cfg.modern)b.render(cfg);
+ }
  auto count=b.layers[0].size(),words=b.starts.size();
  t_atom line[129];atom_setsym(line,gensym(cfg.text.c_str()));
  for(size_t i=0;i<b.sourceTokens.size();i++)atom_setlong(line+1+i,b.sourceTokens[i]);
  outlet_anything(x->display,gensym("lyrics"),long(words+1),line);
- {lock_guard<mutex> g(x->s->lock);swap(x->s->pending,b);x->s->ready=true;}
+ {lock_guard<mutex> g(x->s->lock);
+  x->s->expand=expand&&!x->s->ready;
+  swap(x->s->pending,b);x->s->ready=true;
+ }
+ if(preview){status(x,job.priority.empty()?"Playable ...":"Singing...");return;}
+ if(job.takeSent){status(x,job.takeSkipped?"Word playback":"Phrase ready");return;}
  t_atom label[5];
  atom_setlong(label,words);atom_setsym(label+1,gensym(words==1?"word":"words"));
  atom_setsym(label+2,gensym("/"));atom_setlong(label+3,count);
@@ -62,7 +135,8 @@ static void render(Angel *x){
 }
 static void applyEvent(Player&p,const Event &e){
  auto name=e.name;double f=e.value;int v=int(f);
- if(name=="note")p.note(v,e.velocity);
+ if(name=="midi")p.midi(v,e.velocity>>8,e.velocity&255);
+ else if(name=="note")p.note(v,e.velocity);
  else if(name=="reset"||name=="bang")p.reset();
  else if(name=="poly")p.setPoly(v!=0);
  else if(name=="different"){p.different=v!=0;p.sharedFrom=-1;}
@@ -71,6 +145,9 @@ static void applyEvent(Player&p,const Event &e){
  else if(name=="autoreset")p.autoReset=bool(v);
  else if(name=="pitch")p.pitch(f);
  else if(name=="fit")p.phrasing=2-clamp(v,0,2);
+ else if(name=="contour")p.bank.style=v;
+ else if(name=="tone")p.toneTarget=clamp(f*.01,-1.,1.);
+ else if(name=="vibrato")p.vibratoTarget=clamp(f*.01,-1.,1.);
  else if(name=="volume")p.gain=clamp(f/100.,0.,1.);
  else if(name=="tempo")p.tempo(f);
  else if(name=="running")p.transport(bool(v));
@@ -81,6 +158,15 @@ static void message(Angel*x,t_symbol*sym,long ac,t_atom*av){
  auto &c=x->s->cfg;
  double f=ac && atom_gettype(av)!=A_SYM?atom_getfloat(av):0;int v=int(f);
  State &s=*x->s;
+ if(name=="midibyte"){
+  s.midi.byte(v,[&](int status,int a,int b){s.add({"midi",double(status),(a<<8)|b});});
+  return;
+ }
+ if(name=="tempo" && f>0)s.bpm=f;
+ if(name=="poly")s.mono=!v;
+ if(name=="fit")s.wordMode=v==0;
+ if(c.modern && (name=="tempo"||name=="poly"||name=="fit"||name=="endmap"||
+      name=="endsession"||name=="arrange"))qelem_set(x->queue);
  if(name=="beginmap"){s.edits.clear();return;}
  if(name=="endmap"){
   for(auto &r:s.edits)r.prepare();
@@ -103,8 +189,11 @@ static void message(Angel*x,t_symbol*sym,long ac,t_atom*av){
   s.launched=!s.map.inSession||s.map.session.id!=r.id||abs(s.map.session.start-r.start)>.0001;
   s.map.inSession=true;s.map.session=move(r);return;
  }
- if(name=="text"||name=="voice"||name=="language"||name=="effort"||name=="style"){
-  if(name=="text"){
+ if(name=="vocaltype"||name=="singer"||name=="expression"||name=="text"||name=="voice"||name=="language"||name=="effort"||name=="style"){
+  if(name=="vocaltype")c.modern=clamp(v,0,1);
+  else if(name=="singer")c.singer=clamp(v,0,1);
+  else if(name=="expression")c.expression=clamp(v,0,2);
+  else if(name=="text"){
    c.text.clear();
    for(int i=0;i<ac&&c.text.size()<1024;i++){
     if(i)c.text+=' ';
@@ -116,6 +205,13 @@ static void message(Angel*x,t_symbol*sym,long ac,t_atom*av){
   else if(name=="effort")c.effort=clamp(v,0,2);
   else if(name=="style")c.style=clamp(v,0,2);
   else return;
+  if(c.modern && name=="style"){
+   s.add({"contour",double(c.style),0});
+   if(s.ready)s.pending.style=c.style;
+   return;
+  }
+  if((c.modern && (name=="voice"||name=="effort")) ||
+    (!c.modern && (name=="singer"||name=="expression")))return;
   qelem_set(x->queue);
  }else x->s->add({name,f,ac>=2?int(atom_getlong(av+1)):0});
 }
@@ -125,12 +221,19 @@ static void perform(Angel*x,t_object*,double**,long,double**out,long,long frames
  unique_lock<mutex> g(x->s->lock,try_to_lock);
  if(g){
   State &s=*x->s;
-  if(s.ready){refresh=true;swap(s.p.bank,s.pending);s.p.changed();s.ready=false;}
+  if(s.ready){
+   refresh=true;
+   if(s.expand && s.p.bank.pitches.size()==1 && s.pending.pitches.size()==5)
+    s.p.expandModern(s.pending);
+   else{swap(s.p.bank,s.pending);s.p.changed();}
+   s.ready=false;s.expand=false;
+  }
+  if(s.takeReady && s.p.adoptTake(s.pendingTake))s.takeReady=false;
   // Live may deliver a downbeat's MIDI before its transport message.
   // Read the clock first, then process all MIDI in its original order.
   for(size_t i=0;i<s.count;i++){
    auto &e=s.events[i];
-   if(e.name!="note"&&e.name!="beat")applyEvent(s.p,e);
+   if(e.name!="note"&&e.name!="midi"&&e.name!="beat")applyEvent(s.p,e);
   }
   for(size_t i=0;i<s.count;i++)if(s.events[i].name=="beat")
    s.p.locate(s.map,s.events[i].value,min(.04,(frames+.5)/s.p.spb));
@@ -139,10 +242,14 @@ static void perform(Angel*x,t_object*,double**,long,double**out,long,long frames
    if(s.p.autoReset)s.p.pendingReset=!(s.p.key>=0 && s.p.age<.075);
    s.launched=false;
   }
-  for(size_t i=0;i<s.count;i++)if(s.events[i].name=="note"){
+  for(size_t i=0;i<s.count;i++)if(s.events[i].name=="note"||s.events[i].name=="midi"){
    auto &e=s.events[i];
-   if(e.velocity){
-    s.p.match(s.map,int(e.value));
+   bool raw=e.name=="midi";
+   if(raw?((int(e.value)&240)==144 && (e.velocity&255)):e.velocity!=0){
+    s.p.match(s.map,raw?e.velocity>>8:int(e.value));
+    if(s.cfg.modern && s.p.planned>0 && s.selectedClip!=s.p.claimedRegion){
+     s.selectedClip=s.p.claimedRegion;qelem_set(x->queue);
+    }
     s.milliseconds.store(int(round(1000*s.p.planned*s.p.spb/s.p.sr)));
     qelem_set(x->meter);
    }
@@ -164,15 +271,15 @@ static void dsp(Angel*x,t_object*chain,short*,double sr,long,long){
  x->s->p.spb*=sr/x->s->p.sr;x->s->p.sr=sr;
  object_method(chain,gensym("dsp_add64"),x,perform,0,nullptr);
 }
-static void angel_destroy(Angel*x){dsp_free(&x->obj);qelem_free(x->ui);qelem_free(x->queue);qelem_free(x->meter);delete x->s;}
+static void angel_destroy(Angel*x){dsp_free(&x->obj);clock_unset(x->timer);object_free(x->timer);qelem_free(x->ui);qelem_free(x->queue);qelem_free(x->meter);delete x->s;}
 static void* create(){
  auto*x=(Angel*)object_alloc(klass);
  if(x){dsp_setup(&x->obj,0);x->display=outlet_new(x,nullptr);x->timing=outlet_new(x,nullptr);x->status=outlet_new(x,nullptr);outlet_new(x,"signal");
- x->s=new State;x->ui=qelem_new(x,(method)showWords);x->meter=qelem_new(x,(method)showTiming);x->queue=qelem_new(x,(method)render);qelem_set(x->queue);}
+ x->s=new State;x->timer=clock_new(x,(method)pollModern);x->ui=qelem_new(x,(method)showWords);x->meter=qelem_new(x,(method)showTiming);x->queue=qelem_new(x,(method)render);qelem_set(x->queue);}
  return x;
 }
 extern "C" __declspec(dllexport) void ext_main(void*){
- klass=class_new("angelvoice11~",(method)create,(method)angel_destroy,sizeof(Angel),nullptr,0);
+ klass=class_new("angelvoice18~",(method)create,(method)angel_destroy,sizeof(Angel),nullptr,0);
  class_addmethod(klass,(method)dsp,"dsp64",A_CANT,0);
  class_addmethod(klass,(method)message,"anything",A_GIMME,0);
  class_addmethod(klass,(method)reset,"bang",0);

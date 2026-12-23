@@ -15,10 +15,13 @@ struct Clip {
  vector<float> pcm;
  bool wordStart=false;
  int tail=0,loop=0, span=0, fade=0;
- double root=220;
+ int vowelStart=0,vowelEnd=0;
+ double pulse=0;
+ int gateMs=0;
+ double root=220,rate=11025.;
  // Look for a high-energy, periodic section inside the syllable.
  void prepare(int hz,int left,int right){
-  int period=int(round(11025./hz)), n=int(pcm.size());
+  int period=int(round(rate/hz)), n=int(pcm.size());
   root=hz;
   double best=-1;
   for(int i=left+period+(right-left)/3;i+3*period<right;i+=period/2){
@@ -35,13 +38,13 @@ struct Clip {
   fade=period;
   double cost=1e20;
   for(int cycles=3;cycles<=14;cycles++){
-   int avg=int(round(11025.*cycles/hz));
+   int avg=int(round(rate*cycles/hz));
    for(int d=avg-2;d<=avg+2 && d+fade<=loop-left;d++){
     double e=0;
     for(int j=loop-fade;j<loop;j++){
      double diff=pcm[j]-pcm[j-d]; e+=diff*diff;
     }
-    if(e<cost){cost=e;span=d;root=11025.*cycles/d;}
+    if(e<cost){cost=e;span=d;root=rate*cycles/d;}
    }
   }
   if(!span){span=period;root=hz;}
@@ -53,12 +56,14 @@ struct Clip {
   return float(b+.5*x*(c-a+x*(2*a-5*b+4*c-d+x*(3*(b-c)+d-a))));
  }
 };
-struct Settings { string text="I love you forever"; int voice=0,lang=0,effort=0,style=2; };
+struct Settings { string text="I love you forever"; int voice=0,lang=0,effort=0,style=2,modern=0,singer=0,expression=0; };
 struct Bank {
  static constexpr int roots[]={98,131,165,196,220,262,330,392,440,523,659};
  array<vector<Clip>,11> layers,whole;
  vector<int> starts,sourceTokens;
  int style=2;
+ vector<int> pitches;
+ int takeSlot=10;
  void render(Settings cfg){
   style=cfg.style;
   for(char &c:cfg.text)if((unsigned char)c<128 && !isalnum((unsigned char)c) && c!='\'') c=' ';
@@ -168,8 +173,40 @@ struct Bank {
 inline double ramp(double x){
  x=clamp(x,0.,1.);return x*x*(3-2*x);
 }
+// MIDI running status, preserving interleaved realtime bytes and channel.
+struct MidiReader {
+ int status=0,first=-1;
+ template<class Emit>void byte(int value,Emit emit){
+  if(value<0||value>=248)return;
+  if(value>=128){status=value<240?value:0;first=-1;return;}
+  if(!status)return;
+  int kind=status&240;
+  if(kind==192)return;
+  if(kind==208){emit(status,value,0);return;}
+  if(first<0){first=value;return;}
+  emit(status,first,value);first=-1;
+ }
+};
+struct Expression {
+ double ratio=1,slide=0,pressure=0;
+};
+struct Member {
+ int wheel=8192,msb=127,lsb=127;
+ double range=48,slide=0,pressure=0;
+ double bend()const{return (wheel-8192)*range/(wheel>=8192?8191.:8192.);}
+};
 struct Head {
  int index=-1,layer=0;
+ // Advance the pitch phase independently of the timeline. Crossfade
+ // adjacent periods so a sustained bend cannot consume the end of a word.
+ double bendPhase=0,ratio=1;
+ double pitched(const Clip& c,double at)const{
+  if(bendPhase==0)return c.read(at);
+  double period=c.rate/c.root;
+  double readAt=at+bendPhase*period;
+  double a=c.read(readAt);
+  return a+(c.read(readAt-period)-a)*ramp(bendPhase);
+ }
  double pos=0,age=0,release=-1,hz=220,amp=0,goal=0,fadeTime=.055;
  bool exiting=false,word=false;
  int steps=0,extra=0;
@@ -181,15 +218,76 @@ struct Head {
   hz=from;glideRatio=exp(log(to/from)/glideLeft);
  }
  double skip=0,skipAt=0,window=0;
+ // Pitch-synchronous overlap-add. Both heads move at the MIDI playback
+ // rate. Their offsets differ by entire glottal cycles, avoiding hard wraps.
+ double hop=0,anchor=0,shift=0,nextShift=0,stretchEnd=0,lengthDelta=0;
+ double offsetAt(const Clip& c,double at)const{
+  double period=c.rate/c.root;
+  double start=c.vowelStart;
+  if(at<=start)return 0;
+  if(stretchEnd<0){
+   // For an open MIDI gate, traverse the middle of the recorded vowel in
+   // both directions. Each individual grain is always read forwards.
+   double width=(c.vowelEnd-start)*.55;
+   double phase=fmod(at-start,width*2.);
+   return round((start+min(phase,2*width-phase)-at)/period)*period;
+  }
+  if(at>=stretchEnd)return -lengthDelta;
+  double fraction=(at-start)/(stretchEnd-start);
+  return -round(fraction*lengthDelta/period)*period;
+ }
+ // Crossfade neighboring pitch pulses at a slower local rate than the
+ // advancing playhead. Keep the energy peak aligned and leave noise and
+ // consonant attacks outside the vowel untouched.
+ double vowelRead(const Clip& c,double at)const{
+  double ratio=hz/c.root;
+  if(ratio<=1.015 || at<=c.vowelStart || at>=c.vowelEnd)return pitched(c,at);
+  double period=c.rate/c.root;
+  double phase=(at-c.pulse)/period;
+  phase-=floor(phase);
+  double edge=ramp(min(at-c.vowelStart,c.vowelEnd-at)/(.016*c.rate));
+  double delta=period*min(.42,(1.-1./ratio)*.8)*edge;
+  double first=at-phase*delta;
+  double a=pitched(c,first);
+  return a+(pitched(c,first+delta)-a)*ramp(phase);
+ }
+ double stretched(const Clip& c){
+  if(pos<anchor)return pitched(c,pos);
+  if(pos>=anchor+hop){
+   anchor+=hop;
+   shift=nextShift;
+   nextShift=offsetAt(c,anchor+hop);
+  }
+  double a=vowelRead(c,pos+shift);
+  return a+(vowelRead(c,pos+nextShift)-a)*ramp((pos-anchor)/hop);
+ }
  // Remove short pitch-aligned spans across the word when the gate is short.
  // Crossfading each join preserves consonants at the original MIDI pitch.
  void compress(const Clip &clip,double seconds){
-  double speed=11025.*hz/clip.root;
+  double speed=clip.rate*hz/clip.root;
   // Fit the whole source into the requested gate. Distribute pitch-aligned
   // skips over the interior, leaving the attack and the final consonant intact.
-  double period=11025./clip.root;
+  double period=clip.rate/clip.root;
   double budget=max(0.018,seconds-.004)*speed;
   double excess=clip.pcm.size()-budget;
+  hop=0;
+  if(clip.vowelEnd>clip.vowelStart){
+   double width=clip.vowelEnd-clip.vowelStart;
+   double delta=round(-excess/period)*period;
+   if(width+delta>=max(5*period,.048*clip.rate)){
+    // Leave consonants and the attack intact. Distribute stretching over
+    // the nucleus instead of copying a tiny fragment of a single cycle.
+    anchor=clip.vowelStart;shift=0;
+    lengthDelta=delta;
+    stretchEnd=seconds>1e4?-1:clip.vowelEnd+delta;
+    double targetWidth=stretchEnd<0?width:width+delta;
+    hop=min({.037*clip.rate,width*.22,targetWidth*.32});
+    if(stretchEnd>0)hop=targetWidth/ceil(targetWidth/hop);
+    nextShift=offsetAt(clip,anchor+hop);
+    exiting=true;
+    return;
+   }
+  }
   if(excess<period*.45)return;
   int periods=max(1,int(round(excess/period)));
   int joins=max(1,min(periods,int(budget/max(125.,period*2.1))));
@@ -206,10 +304,12 @@ struct Head {
   exiting=true;
  }
  double outro=-1;
+ double color=0,inflection=1,pressure=1,fStep=0,pStep=0;
+ int contourFrames=0;
  void off(double seconds){
   if(release<0){release=0;fadeTime=seconds;}
  }
- double next(const Bank &bank,double sr,double target,double duration){
+ double next(const Bank &bank,double sr,double target,double duration,double vibrato){
   if(index<0)return 0;
   auto &c=word?bank.whole[layer][index]:bank.layers[layer][index];
   double dt=1/sr;
@@ -217,28 +317,75 @@ struct Head {
    hz*=glideRatio;
    if(!--glideLeft)hz=target;
   }else hz+=(target-hz)*min(1.,dt/.004);
-  double speed=11025.*hz/c.root;
-  if(bank.style==2)speed*=1+.0055*sin(33*age)*ramp((age-.06)/.20);
+  double speed=c.rate*hz/c.root;
+  if(ratio!=1){
+   bendPhase+=speed*(ratio-1)*dt*c.root/c.rate;
+   bendPhase-=floor(bendPhase);
+  }
+  double amount=1.+vibrato*(vibrato>0?1.7:1.);
+  if(c.gateMs){
+   // The take already has its pitch and duration. Bypass both sample
+   // compression and formant processing, including on short syllables.
+   double a=bank.style==1?.013*max(0.,vibrato):(bank.style==2?.007:.003)*amount;
+   double v=a*ramp((age-.12)/.28)*sin((31+color*3)*age+.35*sin(5.1*age));
+   double value=pitched(c,pos)*amp*ramp(age/.002);
+   pos+=speed*(1+v)*dt;
+   age+=dt;
+   if(release>=0){
+    value*=1-ramp(release/.014);
+    release+=dt;
+    if(release>=.014)index=-1;
+   }
+   if(pos>=c.pcm.size())index=-1;
+   return value;
+  }
+  if(bank.pitches.empty() || bank.style==1){
+   double depth=bank.style==2?.0055*amount:.016*max(0.,vibrato);
+   if(depth>0)speed*=1+depth*sin(33*age)*ramp((age-.06)/.20);
+  }else{
+   // Each syllable has its own vibrato delay, phase and rate. Calculate
+   // these slow changes once per 32 samples and interpolate between them.
+   if(!contourFrames){
+    contourFrames=32;
+    double t=age+32*dt,upper=ramp((hz-320.)/350.);
+    double rise=ramp((t-.10-.08*color)/.30);
+    double fall=ramp((.135-(duration-t))/.135);
+    double motion=sin(t*(7.4+color)+color*5.);
+    double wave=sin((30.5+4.4*color)*t+.54*sin(4.5*t+color)+color*4.);
+    double depth=amount*(bank.style==2?.0085:.0045)*(1+.36*upper);
+    double bend=-(.012+.014*upper)*exp(-t*36.)-.006*fall;
+    double drift=.0027*motion+.0016*sin(14.37*t+2*color);
+    double pitch=1+bend+drift+depth*rise*(1+.24*motion)*wave;
+    double level=1+.045*motion+.034*rise*wave-.11*fall-.065*ramp((t-.48)/1.1);
+    fStep=(pitch-inflection)/32.;pStep=(level-pressure)/32.;
+   }
+   --contourFrames;inflection+=fStep;pressure+=pStep;
+   speed*=inflection;
+  }
   // Exit only at a complete loop seam. Reserve time for the word ending.
   if(!c.span)exiting=true;
   if(!exiting&&pos<c.loop-c.fade &&
       (release>=0 || age+(c.pcm.size()-pos+c.span)/speed>=duration-.006))exiting=true;
-  if(!exiting&&release>=0&&outro<0&&c.span&&c.tail-pos>400&&c.tail<c.pcm.size()-250){
-   outro=c.tail-120;
+  if(!exiting&&release>=0&&outro<0&&c.span&&c.tail-pos>400*(c.rate/11025.)&&c.tail<c.pcm.size()-250*(c.rate/11025.)){
+   outro=c.tail-120*(c.rate/11025.);
    fadeTime=max(fadeTime,.105);
   }
-  double val=c.read(pos);
+  if(hop && stretchEnd<0 && release>=0 && outro<0){
+   outro=max(double(c.vowelStart),c.vowelEnd-.03*c.rate);
+   fadeTime=max(fadeTime,.11);
+  }
+  double val=hop?stretched(c):pitched(c,pos);
   if(steps>0 && pos>=skipAt){
    int more=(extra+steps-1)/steps;
-   double jump=skip+more*11025./c.root;
-   val+=(c.read(pos+jump)-val)*ramp((pos-skipAt)/window);
+   double jump=skip+more*c.rate/c.root;
+   val+=(pitched(c,pos+jump)-val)*ramp((pos-skipAt)/window);
    if(pos>=skipAt+window){
     pos+=jump;skipAt+=jump+goal;
     extra-=more;--steps;
    }
   }
   if(outro>=0){
-   val+=(c.read(outro)-val)*ramp(release/.014);
+   val+=(pitched(c,outro)-val)*ramp(release/.014);
    outro+=speed*dt;
   }
   pos+=speed*dt;
@@ -253,8 +400,10 @@ struct Head {
    if(release>=fadeTime)index=-1;
   }
   age+=dt;
-  if(pos>=c.pcm.size())index=-1;
-  return val*env*amp;
+  if(hop){
+   if(stretchEnd>=0 && pos>=c.pcm.size()+lengthDelta)index=-1;
+  }else if(pos>=c.pcm.size())index=-1;
+  return val*env*amp*(bank.style==1?1.:pressure);
  }
 };
 // Loop boundaries are measured in Live quarter-note beats, including pickup offsets.
@@ -352,6 +501,12 @@ struct Timeline {
 // Each key has its own audio cursors and release, sharing immutable speech samples.
 struct Voice {
  Head lead,previous;
+ Expression targetExpr,currentExpr;
+ double exprLow=0;
+ void expression(Expression value,bool fresh=false){
+  targetExpr=value;
+  if(fresh){currentExpr=value;exprLow=0;}
+ }
  bool wholeNote=false;
  int index=-1,until=0,velocity=0;
  double remaining=0,segment=1e6,hz=220,age=0;
@@ -361,7 +516,11 @@ struct Voice {
   index=next;
   previous=lead;previous.off(.042);
   lead=Head{};lead.index=index;lead.hz=hz;lead.amp=velocity/127.;
-  while(lead.layer<10 && hz*hz>Bank::roots[lead.layer]*Bank::roots[lead.layer+1])lead.layer++;
+  if(!bank.pitches.empty()){
+   lead.color=fmod(.381966*index+.0137*hz+.017*velocity,1.);
+   while(lead.layer+1<int(bank.pitches.size()) &&
+     hz*hz>bank.pitches[lead.layer]*bank.pitches[lead.layer+1])lead.layer++;
+  }else while(lead.layer<10 && hz*hz>Bank::roots[lead.layer]*Bank::roots[lead.layer+1])lead.layer++;
   age=0;
   if(wholeNote){
    lead.word=true;
@@ -379,9 +538,17 @@ struct Voice {
   lead.compress(bank.layers[lead.layer][index],segment);
   age=0;
  }
- double renderSample(const Bank &bank,double sr,bool down){
+ double renderSample(const Bank &bank,double sr,bool down,double vibrato){
   if(!wholeNote&&down&&index>=0&&index+1<until&&age>=segment)begin(bank,index+1);
-  double y=lead.next(bank,sr,hz,segment)+previous.next(bank,sr,previous.hz,0.);
+  double coefficient=min(1.,420./sr);
+  auto& v=currentExpr;
+  v.ratio+=(targetExpr.ratio-v.ratio)*coefficient;
+  v.slide+=(targetExpr.slide-v.slide)*coefficient;
+  v.pressure+=(targetExpr.pressure-v.pressure)*coefficient;
+  lead.ratio=v.ratio;
+  double y=lead.next(bank,sr,hz,segment,vibrato)+previous.next(bank,sr,previous.hz,0.,vibrato);
+  exprLow+=(y-exprLow)*8800./(sr+8800.);
+  y=(y+v.slide*(.8*y-exprLow))*(1.+.45*v.pressure);
   age+=1/sr;
   return y;
  }
@@ -403,9 +570,47 @@ struct Player : Voice {
  int gateCount=0,gateIndex=0;
  double gates[128]={};
  int key=-1;
+ array<Member,16> channels{};
+ int noteChannel[128]={},notePitch[128]={};
+ Player(){channels[0].range=2;}
+ Expression controls(int k)const{
+  int ch=noteChannel[k];
+  auto& m=channels[ch];auto& global=channels[0];
+  return {exp2((m.bend()+(ch?global.bend():0.))/12.),
+          clamp(m.slide+(ch?global.slide:0.),-1.,1.),
+          min(1.,m.pressure+(ch?global.pressure:0.))};
+ }
+ void midi(int status,int a,int b){
+  int ch=status&15,kind=status&240;
+  auto &m=channels[ch];
+  if(kind==144||kind==128){note(a,kind==144?b:0,ch);return;}
+  if(kind==224)m.wheel=a+(b<<7);
+  else if(kind==208)m.pressure=a/127.;
+  else if(kind==176){
+   if(a==74)m.slide=(b-64)/(b>=64?63.:64.);
+   else if(a==101)m.msb=b;
+   else if(a==100)m.lsb=b;
+   else if(a==6 && m.msb==0 && m.lsb==0)m.range=clamp(b,0,96);
+   else if(a==121){m=Member{};m.range=ch?48:2;}
+   else if(a==120||a==123){
+    if(!ch)stopNotes();
+    else for(int k=0;k<128;k++)if(held[k]&&noteChannel[k]==ch)note(notePitch[k],0,ch);
+    return;
+   }else return;
+  }else if(kind!=160)return;
+  auto update=[&](int k,Voice& voice){
+   if(k<0||!held[k]||(ch&&noteChannel[k]!=ch))return;
+   if(kind==160){
+    if(notePitch[k]==a)voice.targetExpr.pressure=b/127.;
+   }else voice.expression(controls(k));
+  };
+  if(poly){for(int i=0;i<activeCount;i++)update(active[i],voices[active[i]]);}
+  else update(key,*this);
+ }
  int held[128]={}, order[128]={}, serial=0;
  double sr=48000,spb=24000,gain=.8,last=0;
  double level=.8,baseline=0,filter=0;
+ double toneTarget=0,vibratoTarget=0,tone=0,vibrato=0,toneLow=0;
  bool playing=false,autoReset=true,valid=false;
  double lastBeat=0,planned=0,tolerance=.025;
  int ordinal=-1;
@@ -474,9 +679,9 @@ struct Player : Voice {
  long long cycle=0;
  void pitch(double semis){
   transpose=clamp(semis,-24.,24.);
-  if(key>=0)hz=440*exp2((key+transpose-69)/12.);
+  if(key>=0)hz=440*exp2((notePitch[key]+transpose-69)/12.);
   if(poly)for(int i=0;i<activeCount;i++){
-   int k=active[i];voices[k].hz=440*exp2((k+transpose-69)/12.);
+   int k=active[i];voices[k].hz=440*exp2((notePitch[k]+transpose-69)/12.);
   }
  }
  void silence(){
@@ -490,7 +695,7 @@ struct Player : Voice {
  void stopNotes(){
   for(int i=0;i<activeCount;i++)voices[active[i]].lead.off(.02);
   sharedFrom=-1;key=-1;fill_n(held,128,0);serial=0;lead.off(.02);}
- void reset(){pendingReset=false;claimedCycle=-1;index=-1;stopNotes();valid=false;}
+ void reset(){for(auto&c:channels){c.wheel=8192;c.pressure=c.slide=0;}pendingReset=false;claimedCycle=-1;index=-1;stopNotes();valid=false;}
  void transport(bool run){
   if(playing==run)return;
   playing=run;valid=false;gateCount=0;pendingReset=false;claimedCycle=-1;
@@ -513,6 +718,19 @@ struct Player : Voice {
   }
   lastBeat=beat;valid=true;region=id;cycle=loop;
  }
+ // The preview is byte-identical to layer 2 in the expanded bank.
+ // Move existing read heads with it, without retriggering or resetting lyrics.
+ void expandModern(Bank& full){
+  swap(bank,full);
+  for(int slot:{9,10})bank.whole[slot].swap(full.whole[slot]);
+  bank.takeSlot=full.takeSlot;
+  auto remap=[](Voice& v){
+   if(v.lead.layer==0)v.lead.layer=2;
+   if(v.previous.layer==0)v.previous.layer=2;
+  };
+  remap(*this);
+  for(int i=0;i<activeCount;i++)remap(voices[active[i]]);
+ }
  void changed(){
   silence();index=-1;
   if(poly){stopNotes();return;}
@@ -520,7 +738,7 @@ struct Player : Voice {
  }
  // Allocate extra syllables to longer notes, keeping word boundaries when possible.
  int groupEnd(int from,int notes,int gate){
-  const auto &clips=bank.layers[5];
+  const auto &clips=bank.layers[0];
   int available=int(clips.size())-from;
   if(notes<=1)return int(clips.size());
   if(available<=notes)return from+1;
@@ -534,8 +752,15 @@ struct Player : Voice {
   }
   return from+best;
  }
+ // Never replace storage while either audio cursor still reads it.
+ bool adoptTake(vector<Clip>& clips){
+  int slot=bank.takeSlot==10?9:10;
+  if((lead.index>=0 && lead.layer==slot)||(previous.index>=0 && previous.layer==slot))return false;
+  bank.whole[slot].swap(clips);bank.takeSlot=slot;
+  return true;
+ }
  void start(){
-  int count=int(bank.layers[5].size());
+  int count=int(bank.layers[0].size());
   if(!count)return;
   bool same=poly&&!different&&sharedFrom>=0&&frame-lastOn<=sr*.012
     && (ordinal<0 || (lastSlot==ordinal && claimedRegion==lastRegion && claimedCycle==lastCycle));
@@ -575,9 +800,28 @@ struct Player : Voice {
   if(wholeNote&&!timed)remaining=1e6;
   if(!same)gateIndex++;
   begin(bank,from);
+  if(!poly && wholeNote && phrasing==2 && timed && !bank.pitches.empty()){
+   const auto& take=bank.whole[bank.takeSlot];
+   if(take.size()==bank.starts.size() && lead.index>=0 && lead.index<int(take.size())){
+    const auto& c=take[lead.index];
+    if(abs(c.root-hz)<.1 && abs(c.gateMs-segment*1000.)<2.){
+     lead.layer=bank.takeSlot;lead.steps=lead.extra=0;lead.hop=0;
+    }
+   }
+  }
  }
- void note(int n,int vel){
-  if(n<0||n>127)return;
+ void note(int midiNote,int vel,int ch=0){
+  if(midiNote<0||midiNote>127||ch<0||ch>=16)return;
+  int n=midiNote;
+  // Same pitch on different member channels gets independent cursors.
+  for(int i=0;i<128;i++)if(held[i] && noteChannel[i]==ch && notePitch[i]==midiNote){n=i;break;}
+  if(held[n] && (noteChannel[n]!=ch||notePitch[n]!=midiNote)){
+   if(!vel)return;
+   n=0;while(n<128 && held[n])++n;
+   if(n==128)return;
+  }
+  if(!vel && !held[n])return;
+  if(vel){noteChannel[n]=ch;notePitch[n]=midiNote;}
 
   if(poly){
    held[n]=vel;
@@ -587,12 +831,12 @@ struct Player : Voice {
     return;
    }
    if(bank.layers[0].empty())return;
-   key=n;velocity=vel;hz=440*exp2((n+transpose-69)/12.);
+   key=n;velocity=vel;hz=440*exp2((midiNote+transpose-69)/12.);
    start();
    Head old=sounding[n]?voices[n].lead:Head{};
    old.off(.015);
    voices[n]=static_cast<const Voice&>(*this);
-   voices[n].previous=old;
+   voices[n].previous=old;voices[n].expression(controls(n),true);
    if(!sounding[n]){sounding[n]=true;active[activeCount++]=n;}
    return;
   }
@@ -606,7 +850,7 @@ struct Player : Voice {
   else{n=-1;for(int i=0;i<128;i++)if(held[i]&&(n<0||order[i]>order[n]))n=i;}
   key=n;
   if(key<0){lead.off(.09);return;}
-  velocity=held[n];pitch(transpose);
+  velocity=held[n];pitch(transpose);expression(controls(n),vel&&!tied);
   if(tied){
    // Keep the original cursor, envelope and lyric. Only its pitch moves.
    // The next detached attack consumes the next group, including with Reset on.
@@ -652,13 +896,16 @@ struct Player : Voice {
  }
  double sample(){
   ++frame;
+  double slew=min(1.,120./sr);
+  tone+=slew*(toneTarget-tone);
+  vibrato+=slew*(vibratoTarget-vibrato);
   double y=0;
-  if(!poly)y=renderSample(bank,sr,key>=0);
+  if(!poly)y=renderSample(bank,sr,key>=0,vibrato);
   else{
    age+=1/sr;
    for(int i=0;i<activeCount;){
     int k=active[i];auto &v=voices[k];
-    y+=v.renderSample(bank,sr,held[k]!=0);
+    y+=v.renderSample(bank,sr,held[k]!=0,vibrato);
     if(v.lead.index<0&&v.previous.index<0&&!held[k]){
      sounding[k]=false;active[i]=active[--activeCount];
     }else ++i;
@@ -669,9 +916,17 @@ struct Player : Voice {
   }
   level+=(gain-level)*min(1.,180./sr);
   baseline+=(y-baseline)*min(1.,105./sr);
-  filter+=(y-baseline-filter)*min(1.,23000./sr);
-  last+=(filter*level-last)*min(1.,23000./sr);
-  return clamp(last,-1.,1.);
+  double cutoff=bank.pitches.empty()?23000.:42000.;
+  filter+=(y-baseline-filter)*min(1.,cutoff/sr);
+  last+=(filter*level-last)*min(1.,cutoff/sr);
+  // Tilt around 1.4 kHz after mixing. At center this is exactly dry.
+  toneLow+=(last-toneLow)*(8800./(sr+8800.));
+  double bright=last-toneLow;
+  // Keep the top end of the Modern pad bright without exaggerating
+  // metallic partials or the frication of unvoiced consonants.
+  double boost=bank.pitches.empty()?1.35:.55;
+  double shaped=last+tone*((tone>0?boost:.85)*bright-(bank.pitches.empty()?.22:.18)*toneLow);
+  return clamp(shaped,-1.,1.);
  }
 };
 }

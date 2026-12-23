@@ -1,8 +1,342 @@
-#include "voice.hpp"
+#include "modern.hpp"
 #include <iostream>
 #include <fstream>
 using namespace angel;
-int main(){
+static int mpeTest(){
+ MidiReader stream;
+ Player p;
+ p.setPoly(true);
+ p.different=true;
+ p.bank.render(Settings{});
+ auto input=[&](initializer_list<int> data){
+  for(int n:data)stream.byte(n,[&](int s,int a,int b){p.midi(s,a,b);});
+ };
+ input({0x91,60,112,0x92,64,0xf8,110,0xe1,0,56,0xd1,100,0xb1,74,127});
+ for(int j=0;j<2400;j++)p.sample();
+ auto &a=p.voices[60],&b=p.voices[64];
+ if(abs(a.currentExpr.ratio-exp2(-.5))>.0001||a.currentExpr.pressure<.78||a.currentExpr.slide<.99)return 130;
+ if(b.currentExpr.ratio!=1||b.currentExpr.pressure||b.currentExpr.slide)return 131;
+ input({0x93,60,100,0xe3,127,127});
+ if(p.activeCount!=3||p.highlights()[0]!=7)return 132;
+ input({0x81,60,64,0x92,64,0});
+ if(p.highlights()[0]!=4)return 133;
+ input({0xb3,101,0,100,0,6,12,0xe3,127,127});
+ for(int i=0;i<2400;i++)p.sample();
+ if(abs(p.voices[0].currentExpr.ratio-2.)>.001)return 134;
+ input({0xb0,123,0});
+ if(p.highlights()[0])return 135;
+ // Check the audio itself against a 622 Hz gate bending down one semitone.
+ Player q;q.bank.pitches={622};q.bank.starts={0};q.bank.style=1;
+ Clip c;c.root=440*exp2(6./12);c.rate=48000;c.gateMs=1000;
+ for(int i=0;i<48000;i++)c.pcm.push_back(float(.25*sin(6.28318530718*c.root*i/c.rate)));
+ q.bank.layers[0]={c};q.bank.whole[0]={c};q.bank.whole[10]={c};
+ q.planned=2;q.midi(0x91,75,110);
+ int count=0;double previous=0;
+ for(int i=0;i<48000;i++){
+  if(i==12000)q.midi(0xe1,85,62);
+  double v=q.sample();
+  if(i>=23000&&i<47000&&previous<=0&&v>0)count++;
+  previous=v;
+ }
+ if(abs(count*2-587)>3||abs(q.lead.pos-48000)>2)return 136;
+ cout<<"PASS: MPE 14-bit bend, slide, pressure, running status, unison, independent note-off, "
+     <<count*2<<" Hz, unchanged gate"<<endl;
+ return 0;
+}
+static int priorityTest(int singer){
+ ModernJob job;Settings cfg;cfg.modern=1;cfg.singer=singer;cfg.expression=1;
+ const string score=" 67 682 65 341 66 341 70 1364 70 1364 70 1364";
+ for(int n=0;n<3;n++){
+  cfg.text=n==0?"Sing my song and drift away":"Take my hand and fly away";
+  // Keep the same phonemes but force a cache miss across repeated test runs.
+  auto stamp=GetTickCount64();
+  for(int bit=0;bit<32;bit++)cfg.text+=(stamp>>bit)&1?' ':'\t';
+  auto start=GetTickCount64();
+  if(n==0){
+   job.launch(cfg);
+   Sleep(50); // Live returned the clip after the initial lyrics request.
+   job.submit(cfg,score,true);
+  }else job.launch(cfg,score);
+  Player p;bool got=false;
+  for(;;){
+   Bank b;int stage=job.poll(b);
+   auto ms=GetTickCount64()-start;
+   if(ms>180000)return 137;
+   if(!stage){Sleep(12);continue;}
+   cout<<singer<<" "<<n<<" stage "<<stage<<" "<<ms<<" ms"<<endl;
+   if(stage==1)swap(p.bank,b);
+   if(stage==4){
+    if(!p.adoptTake(b.whole[10]))return 138;
+    p.tempo(88);p.planned=1;p.midi(0x91,67,110);got=true;
+    if(p.lead.layer<9)return 139;
+    for(int j=0;j<4000;j++)p.sample();
+   }
+   if(stage==2){
+    if(got){
+     Player ref=p;p.expandModern(b);
+     for(int j=0;j<4000;j++)if(p.sample()!=ref.sample())return 140;
+    }else return 141;
+    break;
+   }
+  }
+ }
+ return 0;
+}
+static bool checkXY(Player& p){
+ p.reset();p.silence();p.setPoly(false);p.phrasing=2;
+ p.note(60,110);
+ for(int j=0;j<8000;j++)p.sample();
+ auto held=p.highlights();
+ double before=p.lead.age;
+ vector<Player> testVoices(3,p);
+ auto &neutral=testVoices[0],&bright=testVoices[1],&wide=testVoices[2];
+ bright.toneTarget=1;wide.vibratoTarget=1;
+ double toneDiff=0,vibratoDiff=0;
+ for(int j=0;j<32000;j++){
+  double dry=neutral.sample();
+  toneDiff+=abs(bright.sample()-dry);
+  vibratoDiff+=abs(wide.sample()-dry);
+  p.toneTarget=j<16000?-1:1;
+  p.vibratoTarget=j<16000?1:-1;
+  double y=p.sample();
+  if(!isfinite(y)||abs(y)>1||p.highlights()!=held)return false;
+ }
+ if(p.lead.age<=before||toneDiff<.1||vibratoDiff<.1)return false;
+ p.setPoly(true);p.different=true;p.note(55,100);p.note(62,100);
+ held=p.highlights();
+ p.toneTarget=p.vibratoTarget=0;
+ for(int j=0;j<9000;j++)if(!isfinite(p.sample()))return false;
+ return held==p.highlights() && held[0]==3 && abs(p.tone)+abs(p.vibrato)<1.e-6;
+}
+static int phraseTest(int singer){
+ ModernJob job;Settings cfg;cfg.modern=1;cfg.singer=singer;cfg.expression=1;
+ cfg.text="Take my hand and fly away";
+ Timeline timeline;
+ Region region{0,16,8,8,17};
+ region.notes={{0,67,1},{1,65,.5},{1.5,66,.5},{2,70,2},{4,70,2},{6,70,2}};
+ region.prepare();timeline.clips.push_back(region);
+ auto score=clipScore(&region,88.);
+ if(score!=" 67 682 65 341 66 341 70 1364 70 1364 70 1364")return 111;
+ region.notes[1].at=0;
+ if(!clipScore(&region,88.).empty())return 112;
+ job.launch(cfg);
+ Player p;
+ for(int pass=0;pass<2;pass++){
+  if(pass)job.submit(cfg,score);
+  for(int i=0;;i++){
+   Bank next;
+   int stage=job.poll(next);
+   if(stage==2){
+    if(pass){
+     if(next.whole[10].size()!=6||!p.adoptTake(next.whole[10]))return 113;
+    }else swap(p.bank,next);
+    break;
+   }
+   if(stage==3||i>5000)return 114;
+   Sleep(25);
+  }
+  p.reset();p.silence();p.tempo(88);p.transport(true);p.glide=.244;
+  p.toneTarget=1;p.vibratoTarget=-1;p.tone=1;p.vibrato=-1;
+  ofstream out(string(singer?"liee":"tiger")+(pass?"-phrase17.raw":"-fallback17.raw"),ios::binary);
+  for(int cycle=0;cycle<2;cycle++){
+   int idx=0;
+   for(auto n:timeline.clips.front().notes){
+    p.locate(timeline,n.at+8*cycle,.002);p.match(timeline,n.pitch);
+    p.note(n.pitch,112);
+    if((p.lead.layer>=9)!=bool(pass)||p.lead.index!=idx++)return 115;
+    double energy=0;
+    for(int j=0;j<int(round(p.spb*n.length));j++){
+     float y=float(p.sample());
+     if(!isfinite(y)||abs(y)>1)return 116;
+     energy+=y*y;out.write((char*)&y,4);
+    }
+    if(energy<.1)return 117;
+    if(pass && abs(p.lead.pos/44100.-n.length*60./88.)>.012)return 119;
+    p.note(n.pitch,0);
+   }
+  }
+  p.pitch(12);p.planned=1;p.note(67,100);
+  if(p.lead.layer>=9)return 118;
+  p.note(67,0);p.pitch(0);
+ }
+ cout<<"PASS: native phrase, clip, loop, XY, transposition fallback "<<singer<<endl;
+ return 0;
+}
+static int highTest(int singer){
+ ModernJob job;Settings cfg;cfg.modern=1;cfg.singer=singer;cfg.expression=1;
+ for(bool vowels:{true,false}){
+  cfg.text=vowels?"aaa uuu eee ooo":"Fly into the light";
+  auto start=GetTickCount64();
+  job.launch(cfg);
+  Player p;
+  for(;;){
+   Bank b;
+   int stage=job.poll(b);
+   auto ms=GetTickCount64()-start;
+   if(ms>120000)return 101;
+   if(stage)cout<<singer<<" "<<cfg.text<<" "<<stage<<" "<<ms<<" ms"<<endl;
+   if(stage==2){swap(b,p.bank);break;}
+   Sleep(25);
+  }
+  if(p.bank.starts.size()!=4)return 102;
+  ofstream out(string(singer?"liee":"tiger")+(vowels?"-high.raw":"-words.raw"),ios::binary);
+  p.phrasing=2;
+  for(int note:{72,76,79,74}){
+   double secs=vowels?1.18:(note==79?.4:note==74?1.4:.75);
+   p.planned=secs*p.sr/p.spb;
+   p.note(note,115);
+   double energy=0;
+   for(int j=0;j<int((secs+.025)*p.sr);j++){
+    if(j==int(secs*p.sr))p.note(note,0);
+    float v=float(p.sample());
+    if(!isfinite(v) || abs(v)>1.)return 103;
+    out.write((char*)&v,4);
+    energy+=v*v;
+   }
+   if(energy<1)return 104;
+  }
+ }
+ return 0;
+}
+static int speedTest(int singer){
+ ModernJob job;Settings cfg;cfg.modern=1;cfg.singer=singer;
+ for(auto text:{"Dream in vivid color","When the sunlight fades","When the sunlight breaks","When the sunlight breaks"}){
+  Player p;
+  cfg.text=text;
+  auto started=GetTickCount64();
+  job.launch(cfg);
+  bool preview=false;
+  for(;;){
+   Bank next;
+   int stage=job.poll(next);
+   auto ms=GetTickCount64()-started;
+   if(ms>180000)return 89;
+   if(!stage){Sleep(25);continue;}
+   cout<<singer<<" "<<text<<(stage==1?" preview ":" full ")<<ms<<" ms"<<endl;
+   if(stage==1){
+    preview=true;swap(p.bank,next);
+    p.setPoly(true);p.different=true;p.note(55,100);p.note(65,100);
+    for(int j=0;j<6200;j++)p.sample();
+   }else{
+    if(preview){
+     Player reference=p;
+     p.expandModern(next);
+     for(int j=0;j<4000;j++)if(p.sample()!=reference.sample())return 90;
+     if(p.highlights()[0]!=3)return 91;
+    }else swap(p.bank,next);
+    if(p.bank.pitches.size()!=5||p.bank.starts.size()!=4)return 92;
+    break;
+   }
+  }
+ }
+ return 0;
+}
+static int vowelTest(int singer){
+ ModernJob job;Settings cfg;cfg.modern=1;cfg.singer=singer;cfg.expression=1;
+ cfg.text="aaa uuu eee ooo";
+ Player p;
+ job.launch(cfg);
+ for(int i=0;;i++){
+  Bank next;
+  if(job.poll(next)==2){swap(p.bank,next);break;}
+  if(i>3000)return 93;
+  Sleep(25);
+ }
+ if(p.bank.starts!=vector<int>{0,1,2,3}||p.bank.layers[0].size()!=4)return 94;
+ p.phrasing=0;p.glide=.244;p.pitch(12);
+ ofstream out(singer?"liee14.raw":"tiger14.raw",ios::binary);
+ auto play=[&](double seconds){
+  double power=0;
+  for(int j=0;j<int(p.sr*seconds);j++){
+   float sample=float(p.sample());
+   if(!isfinite(sample))throw runtime_error("invalid sample");
+   power+=sample*sample;
+   out.write((char*)&sample,4);
+  }
+  return power;
+ };
+ for(int n:{60,56,55,60}){
+  p.planned=1.705*p.sr/p.spb;
+  p.note(n,115);
+  if(play(1.40)<1 || play(.25)<.2)return 95;
+  p.note(n,0);play(.14);
+ }
+ p.reset();p.silence();p.note(55,100);
+ play(3.0);
+ if(play(.4)<1)return 96;
+ p.note(55,0);play(.15);
+ if(abs(p.last)>.001)return 97;
+ out.close();
+ out.open(singer?"liee-phrase14.raw":"tiger-phrase14.raw",ios::binary);
+ p.reset();p.silence();
+ const double unit=60./88./2;
+ for(int pass=0;pass<2;pass++){
+  p.planned=unit*p.sr/p.spb;p.note(60,115);
+  if(play(unit)<1)return 98;
+  p.note(60,0);play(unit);
+  p.planned=(unit+.02)*p.sr/p.spb;p.note(56,115);play(unit);
+  p.planned=5*unit*p.sr/p.spb;p.note(55,115);
+  play(.02);p.note(56,0);
+  if(play(5*unit-.02)<1)return 99;
+  p.note(55,0);
+ }
+ cout<<"PASS: Modern held vowels, +12 st, syllable, 1705ms and open gate, "<<singer<<endl;
+ return 0;
+}
+static int checkModern(){
+ for(int singer:{0,1}){
+  Player p;
+  ModernJob job;Settings cfg;cfg.modern=1;cfg.singer=singer;
+  job.launch(cfg);
+  for(int i=0;;i++){
+   Bank next;
+   int stage=job.poll(next);
+   if(stage==2){swap(p.bank,next);break;}
+   if(i>3000)return 81;
+   Sleep(100);
+  }
+  if(p.bank.starts!=vector<int>{0,1,2,3} || p.bank.layers[0].size()!=6 || p.bank.pitches.size()!=5)return 82;
+  ofstream out(singer?"liee.raw":"tiger.raw",ios::binary);
+  for(int n:{60,63,58,60}){
+   p.planned=60./88.*p.sr/p.spb;
+   p.note(n,115);
+   double energy=0;
+   for(int j=0;j<int(60./88.*p.sr);j++){
+    float y=float(p.sample());
+    if(!isfinite(y)||abs(y)>1)return 83;
+    out.write((char*)&y,4);energy+=y*y;
+   }
+   if(energy<1)return 84;
+   p.note(n,0);
+  }
+  p.reset();p.silence();p.legato=true;
+  p.note(55,100);
+  for(int j=0;j<8000;j++)p.sample();
+  p.note(62,100);
+  if(p.index!=0 || p.lead.glideLeft==0)return 85;
+  p.setPoly(true);p.different=true;
+  for(int n:{48,56,60,67}){p.planned=.5;p.note(n,100);}
+  if(p.highlights()[0]!=15)return 86;
+  for(int j=0;j<12000;j++)if(!isfinite(p.sample()))return 87;
+  for(int n:{48,56,60,67})p.note(n,0);
+  for(int j=0;j<8000;j++)p.sample();
+  if(p.activeCount || p.highlights()[0])return 88;
+  if(!checkXY(p))return 105;
+  cout<<"PASS: XY, Modern "<<singer<<", four notes, Legato, Poly, releases"<<endl;
+ }
+ return 0;
+}
+int main(int argc,char** argv){
+ if(argc==3 && string(argv[1])=="--priority")return priorityTest(atoi(argv[2]));
+ if(int result=mpeTest())return result;
+ if(argc==3 && string(argv[1])=="--phrase")return phraseTest(atoi(argv[2]));
+ if(argc==3 && string(argv[1])=="--high")return highTest(atoi(argv[2]));
+ if(argc==3 && string(argv[1])=="--vowels")return vowelTest(atoi(argv[2]));
+ if(argc==3 && string(argv[1])=="--speed")return speedTest(atoi(argv[2]));
+ if(argc==2 && string(argv[1])=="--modern")return checkModern();
+ Player xy;xy.bank.render(Settings{});
+ if(!checkXY(xy))return 106;
+ cout<<"PASS: XY drag, independent axes, held note and poly highlights"<<endl;
  Player p;p.phrasing=0;
  for(int i=0;i<20;i++){
   Settings s;s.voice=i;s.lang=i%2;s.text=s.lang?"hola mundo":"hello world";s.effort=i%3;s.style=(i/3)%3;
