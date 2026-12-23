@@ -66,7 +66,7 @@ jobs:
 
           **Classic voices** · Download **Angel.amxd** from Assets and drag it onto a MIDI track. No Python required. Enter *I love you forever*, press **Enter** and play four notes in Word mode.
 
-          **Modern vocals or editable device** · Download **Angel-Windows-x64.zip**, choose **Extract All** and keep the Angel folder together. For Modern, install [64-bit Python 3.14](https://www.python.org/downloads/windows/), close Live and double-click **Install Modern.cmd**. Choose **N** for NVIDIA or **C** for CPU. Review both singers’ terms before typing `INSTALL`. Reopen Live, load the extracted Angel.amxd and select **Type → Modern**.
+          **Modern vocals or editable device** · Download **Angel-Windows-x64.zip**, choose **Extract All** and keep the Angel folder together. For Modern, review the [voicebank terms](https://github.com/tinkomob/Angel#modern-vocals-on-windows-x64), close Live and double-click **Install Modern.cmd**. Setup installs a private Python runtime and selects NVIDIA or CPU automatically. Wait for **Installed Angel Modern**. Reopen Live, load the extracted Angel.amxd and select **Type → Modern**.
 
           Run setup again when upgrading from earlier Modern versions. The installer downloads TIGER and LIEE separately. After setup the voices work offline. The **Source code** archives do not include a built device.
 

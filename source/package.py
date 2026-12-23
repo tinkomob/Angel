@@ -107,12 +107,14 @@ def main():
         z.write(ROOT / "README.md", "Angel/README.md")
         launcher = (ROOT / "source" / "Install Modern.cmd").read_text(encoding="ascii")
         z.writestr("Angel/Install Modern.cmd", launcher.replace("\n","\r\n"))
+        z.write(ROOT / "source" / "setup.ps1", "Angel/Modern/setup.ps1")
         for script in ("modern.py", "install-modern.py"):
             compile((ROOT / "source" / script).read_bytes(), script, "exec")
             z.write(ROOT / "source" / script, "Angel/Modern/" + script)
     with zipfile.ZipFile(fallback) as z:
         assert z.testzip() is None
-        assert b"Modern\\install-modern.py" in z.read("Angel/Install Modern.cmd")
+        assert b"Modern\\setup.ps1" in z.read("Angel/Install Modern.cmd")
+        assert b"install-modern.py" in z.read("Angel/Modern/setup.ps1")
     with (OUT / "SHA256SUMS.txt").open("w", encoding="ascii", newline="\n") as f:
         for path in [OUT / "Angel.amxd", fallback]:
             print(hashlib.sha256(path.read_bytes()).hexdigest(), path.name, sep="  ", file=f)

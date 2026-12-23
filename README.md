@@ -34,15 +34,15 @@ When upgrading to v18, rerun the installer below to update the local renderer to
 **Type** starts on **Default**, which runs without Python. **Modern** uses the original DiffSinger ONNX models and vocoders locally. Voicebanks are separate downloads and are not included in the device or repository.
 
 1. Review the [TIGER terms](https://github.com/spicytigermeat/tiger_diffsinger#license) and [LIEE terms](https://github.com/julieraptor/DIFFSINGER-LIEE-Immortal-Idol#terms-of-use). TIGER requires permission for commercial use. LIEE has specific restrictions including AI-generated music.
-2. Install [Python 3.14 for Windows x64](https://www.python.org/downloads/windows/) with the Python launcher. Keep Python installed. Internet access is needed for setup only.
-3. Close Live. Right-click **Angel-Windows-x64.zip**, choose **Extract All**, then open the **Angel** folder. Double-click **Install Modern.cmd**. Choose **N** for an NVIDIA GPU with CUDA support or **C** for CPU. Type `INSTALL` if you accept the voicebank terms.
+2. Close Live. Download the [Windows ZIP](https://github.com/tinkomob/Angel/releases/latest/download/Angel-Windows-x64.zip), choose **Extract All** and open the **Angel** folder.
+3. Double-click **Install Modern.cmd**. Setup starts immediately. It downloads [Python 3.14.5 x64](https://www.nuget.org/packages/python/3.14.5) from NuGet, checks its SHA-256 digest and unpacks a private copy under your Windows user profile. Your system Python and PATH stay unchanged. Setup checks for a compatible NVIDIA driver, tests CUDA inference and falls back to CPU if unavailable.
 4. Wait for **Installed Angel Modern**. The first run downloads about 1.2 GB of voicebanks plus Python packages and optional CUDA libraries. Allow several GB of free space. Setup stores the runtime, voices, logs and a 512 MiB audio cache in `%LOCALAPPDATA%\Angel\Modern`.
 5. Reopen Live and drag the extracted **Angel.amxd** onto a MIDI track. Select **Modern**, choose **TIGER (M)** or **LIEE (F)** and select Normal, Soft or Power. Enter lyrics and press **Enter**. Start playing when **Playable ...** appears. Wait for the complete render before exporting. In Mono with Word phrasing, wait for **Phrase ready** when **Singing...** appears. If setup is missing or fails, check the Max console and `render-error.log` in the installation folder. Switch to Default to use the classic engine.
 
 **Troubleshooting and updates**
 
-- If setup cannot find Python, check `py -3.14 -V` in a new terminal. To run setup manually from the extracted Angel folder, use `py -3.14 Modern/install-modern.py --cpu` or replace `--cpu` with `--cuda`. From the source repository use `source/install-modern.py`.
-- If **Modern unavailable** appears, rerun setup from the latest ZIP and check the Max console. If CUDA fails, check `cuda-error.log` or rerun setup with **C**. Choose **N** again to enable acceleration.
+- Use an internet connection during setup. If the download fails, check access to NuGet, PyPI and GitHub, then run **Install Modern.cmd** again. The installed voices work offline.
+- If **Modern unavailable** appears, rerun setup from the latest ZIP and check the Max console. If CUDA fails, check `cuda-error.log`, update the NVIDIA driver and rerun setup. Each run selects the processor automatically and resets the manual CPU override.
 - For updates, keep a backup of your Live Set and the previous device. Extract the new release into a separate folder. Load the new device on a fresh track to check the version before replacing old instances. Setup reuses installed voicebanks.
 
 Angel keeps one renderer per Modern device, releasing the singer after two idle minutes. The renderer uses CUDA when installed with enough free NVIDIA memory and can fall back to CPU. To force CPU, create an empty file named `cpu-only` in the installation folder before opening the device. CPU rendering can take tens of seconds.
