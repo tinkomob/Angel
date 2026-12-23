@@ -1,0 +1,19 @@
+# Local Max devices, release output and session backups
+*.amxd
+*.mxe64
+*.wav
+*.asd
+*.bak
+*.zip
+*.maxpat
+/dist/
+/build/
+/angel3.js
+/angel4.js
+__pycache__/
+*.pyc
+.vs/
+.DS_Store
+Thumbs.db
+
+Ableton Folder Info/

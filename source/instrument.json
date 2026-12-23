@@ -1,0 +1,70 @@
+{
+  "patcher": {
+    "fileversion": 1,
+    "appversion": {
+      "major": 9,
+      "minor": 1,
+      "revision": 5,
+      "architecture": "x64",
+      "modernui": 1
+    },
+    "classnamespace": "box",
+    "rect": [
+      394.0,
+      342.0,
+      883.0,
+      562.0
+    ],
+    "openrect": [
+      0.0,
+      0.0,
+      0.0,
+      169.0
+    ],
+    "openrectmode": 0,
+    "default_fontsize": 10.0,
+    "default_fontname": "Arial Bold",
+    "gridsize": [
+      8.0,
+      8.0
+    ],
+    "boxanimatetime": 500,
+    "title": "Max Instrument",
+    "latency": 0,
+    "is_mpe": 0,
+    "external_mpe_tuning_enabled": 0,
+    "minimum_live_version": "",
+    "minimum_max_version": "",
+    "platform_compatibility": 0,
+    "project": {
+      "version": 1,
+      "creationdate": 3590052838,
+      "modificationdate": 3590052838,
+      "viewrect": [
+        0.0,
+        0.0,
+        300.0,
+        500.0
+      ],
+      "autoorganize": 1,
+      "hideprojectwindow": 1,
+      "showdependencies": 1,
+      "autolocalize": 0,
+      "contents": {
+        "patchers": {}
+      },
+      "layout": {},
+      "searchpath": {},
+      "detailsvisible": 0,
+      "amxdtype": 1768515945,
+      "readonly": 0,
+      "devpathtype": 0,
+      "devpath": ".",
+      "sortmode": 0,
+      "viewmode": 0,
+      "includepackages": 0
+    },
+    "autosave": 0,
+    "oscreceiveudpport": 0
+  }
+}

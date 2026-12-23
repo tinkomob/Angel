@@ -1,0 +1,77 @@
+name: Build and release Angel
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Fetch pinned engine and Max SDK
+        run: ./source/dependencies.ps1
+      - name: Build Windows x64 external and test voices
+        run: ./source/build.ps1
+      - run: node source/test-bridge.cjs
+      - run: node source/test-lyrics.cjs
+      - name: Generate the editable patch
+        run: python source/device.py
+      - name: Bundle and verify Angel.amxd
+        run: python source/package.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Angel-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: Angel-Windows-x64
+          path: dist
+      - name: Publish verified device
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          short="${GITHUB_SHA:0:8}"
+          tag="build-${GITHUB_RUN_NUMBER}-$short"
+          title="Angel · Build ${GITHUB_RUN_NUMBER} · Windows x64"
+          flags=(--prerelease --latest=false)
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            flags=(--latest)
+            head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+            if [[ "$head" != "$GITHUB_SHA" ]]; then flags=(--latest=false); fi
+          fi
+          cat > notes.md <<'END'
+          ### Install Angel
+
+          **Download Angel.amxd** from Assets and drag it onto a MIDI track in Ableton Live with Max for Live on Windows x64. The device contains the voice engine and both scripts.
+
+          Type lyrics, press **Enter**, then play MIDI notes. In **Word** mode, each note sings one word.
+
+          **Alternative installation** — extract **Angel-Windows-x64.zip** and keep the device, external and scripts in the same folder. Use this version if the single-file device cannot load the external.
+
+          Includes the TalkIt_OSS engine and extracted SoftVoice speech data. See the [usage guide](https://github.com/tinkomob/Angel#readme) and [third-party notices](https://github.com/tinkomob/Angel/blob/main/NOTICE.md).
+          END
+          printf '\n[Source commit %s](%s/%s/commit/%s) · [Build log](%s/%s/actions/runs/%s)\n' "$short" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" >> notes.md
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" -R "$GITHUB_REPOSITORY" Angel.amxd Angel-Windows-x64.zip SHA256SUMS.txt --clobber
+          else
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$title" --notes-file notes.md "${flags[@]}" Angel.amxd Angel-Windows-x64.zip SHA256SUMS.txt
+          fi

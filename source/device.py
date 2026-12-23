@@ -1,0 +1,150 @@
+import json,struct
+from pathlib import Path
+base=Path(__file__).resolve().parents[1]
+header=b"ampf"+struct.pack("<I",4)+b"iiiimeta"+struct.pack("<II",4,0)+b"ptch"
+doc=json.loads((base/"source/instrument.json").read_text(encoding="utf-8"))
+p=doc['patcher']
+boxes=[]; lines=[]; params={}
+p.update(rect=[70.,90.,908.,710.],openrect=[0.,0.,752.,169.],devicewidth=752.,openinpresentation=1,title='Angel',boxes=boxes,lines=lines,parameters=params,default_fontname='Arial')
+def box(cls,r,ins=1,outs=(),show=False,**attrs):
+ i='obj-'+str(len(boxes)+1)
+ obj=dict(id=i,maxclass=cls,numinlets=ins,numoutlets=len(outs),patching_rect=list(map(float,r)),**attrs)
+ if outs:obj.update(outlettype=list(outs))
+ if show:obj.update(presentation=1,presentation_rect=obj['patching_rect'])
+ boxes.append(dict(box=obj))
+ return i
+def wire(a,b,o=0,i=0):lines.append(dict(patchline=dict(source=[a,o],destination=[b,i])))
+def new(t,x,y,w=100,ins=1,outs=('',)):return box('newobj',[x,y,w,21],ins,outs,text=t)
+def msg(t,x,y,w=85):return box('message',[x,y,w,20],2,[''],text=t)
+ink=[.89,.91,.93,1];dim=[.65,.69,.74,1];mint=[.50,.93,.81,1];bg=[.105,.115,.126,1];dark=[.058,.067,.077,1]
+def panel(x,w,color):
+ box('panel',[x,0,w,169],1,(),True,bgcolor=color,rounded=0,border=0,background=1)
+panel(0,752,bg)
+panel(334,202,[.145,.154,.165,1])
+panel(678,74,[.145,.154,.165,1])
+def label(t,x,y,w,c=dim,size=10,h=16,**kw):
+ return box('comment',[x,y,w,h],1,(),True,text=t,textcolor=c,fontsize=float(size),fontname='Arial',**kw)
+label('ANGEL',9,5,75,mint,14,21,fontface=1)
+label('v11',75,8,35,dim)
+timing=label('MIDI',118,7,121,mint,11,18,textjustification=1)
+label('LYRICS',269,8,55)
+label('VOICE',344,8,104,mint,10,fontface=1)
+label('MODE',546,8,104,mint,10,fontface=1)
+label('Enter to apply  /  Hyphen to split',10,103,176,dim,11)
+label('Contour',344,62,88);label('Effort',436,62,94)
+label('Language',344,110,95);label('Phrasing',436,110,92)
+label('Reset when clip ends',10,133,132,ink,11,20)
+count=label('Preparing…',187,103,137,mint,11,18,textjustification=2)
+box('panel',[12,29,310,71],1,(),True,bgcolor=dark,rounded=4,border=0,background=1)
+def value(n,initial,kind,**extra):
+ return dict(valueof=dict(parameter_longname=n,parameter_shortname=n,parameter_type=kind,parameter_initial=[initial],parameter_initial_enable=1,**extra))
+lyric='I love you forever'
+edit=box('textedit',[13,30,308,69],1,['','int','',''],True,text=lyric,varname='Lyrics',parameter_enable=1,parameter_mappable=0,saved_attribute_attributes=value('Lyrics',lyric,3,parameter_invisible=1),bgcolor=dark,textcolor=ink,fontsize=15.,fontname='Arial',keymode=1,rounded=4.,wordwrap=1)
+params[edit]=['Lyrics','Lyrics',0]
+reset=box('textbutton',[243,131,79,23],1,['','','int'],True,text='Restart',mode=0,fontsize=11.,bgcolor=[.25,.27,.29,1],textcolor=ink,rounded=4.)
+engine=new('angelvoice11~',330,486,100,1,['signal','','',''])
+wire(edit,engine)
+overlay=box('jsui',[13,30,308,69],1,[],True,filename='angel-lyrics.js',ignoreclick=1,parameter_enable=0,border=0)
+wire(engine,overlay,3)
+typing=new('sel 13 10',140,196,74,3,['bang','bang',''])
+editing=msg('editing',222,196)
+wire(edit,typing,1);wire(typing,editing,2);wire(editing,overlay)
+dsp=new('dspstate~',690,554,95,1,['int','float','int','int'])
+off=new('sel 0',797,554,55,2,['bang',''])
+clear=msg('activewords',790,590)
+wire(dsp,off);wire(off,clear);wire(clear,overlay)
+wire(reset,engine)
+wire(engine,count,1);wire(engine,timing,2)
+ready=new('live.thisdevice',16,185,102,1,['bang','int','int'])
+wire(ready,edit)
+bridge=new('js angel6.js',636,590,115,1,['',''])
+init=msg('init',620,500)
+wire(ready,init);wire(init,bridge);wire(bridge,engine);wire(bridge,edit,1)
+dice=box('textbutton',[290,68,28,28],1,['','','int'],True,text='⚄',texton='⚄',mode=1,fontname='Segoe UI Symbol',fontsize=20.,bgcolor=dark,bgoncolor=dark,textcolor=mint,textoncolor=mint,rounded=4.,hint='Generate a random phrase')
+roll=msg('roll',730,510)
+wire(dice,roll);wire(roll,bridge)
+def control(n,tag,x,y,w,init,items=None,tab=False):
+ vi=len(params)
+ if items:
+  cls='live.tab' if tab else 'live.menu'
+  attrs=value(n,init,2,parameter_enum=items,parameter_mmin=0.,parameter_mmax=float(len(items)-1),parameter_invisible=0)
+  ex=dict(pictures=['']*len(items)) if tab else {}
+  outs=['',''] if tab else ['','', '']
+ else:
+  cls='live.numbox';ex={}
+  attrs=value(n,init,1,parameter_mmin=0.,parameter_mmax=100.,parameter_unitstyle=0)
+  outs=['','']
+ id=box(cls,[x,y,w,25 if tab else 21],1,outs,True,varname=n,parameter_enable=1,parameter_mappable=1,saved_attribute_attributes=attrs,fontsize=11.,**ex)
+ params[id]=[n,n,0]
+ pre=new('prepend '+tag,12+((vi-1)%5)*160,240+((vi-1)//5)*55,126)
+ wire(id,pre);wire(pre,engine)
+ return id
+auto=control('Reset when clip ends','autoreset',145,130,86,1,['Off','On'],True)
+voice=control('Personality','voice',346,30,178,0,['Male','Female','Large Male','Child','Giant Male','Mellow Female','Mellow Male','Crisp Male','The Fly','Robotoid','Martian','Colossus','Fast Fred','Old Woman','Munchkin','Troll','Nerd','Milktoast','Tipsy','Choirboy'])
+style=control('Contour','style',346,81,84,2,['Natural','Monotone','Sung'])
+effort=control('Effort','effort',438,81,86,0,['Normal','Breathy','Whispered'])
+lang=control('Language','language',346,130,84,0,['English','Spanish'])
+fit=control('Phrasing','fit',438,130,86,0,['Word','Fit','Syllable'])
+def dial(name,y,init,lo,hi,unit,x):
+ # Float with no steps gives Live a continuous full-range envelope.
+ # For Glide the square curve also makes short glides easier to set.
+ attrs=value(name,float(init),0,parameter_mmin=float(lo),parameter_mmax=float(hi),
+             parameter_unitstyle=unit,parameter_steps=0,parameter_invisible=0,
+             parameter_exponent=2. if name=='Glide' else 1.)
+ obj=box('live.dial',[543 if name=="Glide" else 686,y,58,68],1,['',''],True,varname=name,parameter_enable=1,parameter_mappable=1,saved_attribute_attributes=attrs,fontsize=11.,showname=1,shownumber=1)
+ params[obj]=[name,name,0]
+ pre=new('prepend '+name.lower(),x,330,105)
+ wire(obj,pre);wire(pre,engine)
+ return obj
+pitch=dial('Pitch',9,0,-24,24,7,130)
+vol=dial('Volume',88,80,0,100,5,245)
+mode=control('Mode','poly',548,29,118,0,['Mono','Poly'],True)
+glide=dial('Glide',79,80,0,2000,2,576)
+legatoLabel=label('Legato',603,79,64,ink,11,18,varname='legatoLabel',textjustification=1)
+legato=control('Legato','legato',603,102,64,0,['Off','On'],True)
+words=control('Words','different',548,102,118,0,['Same','Different'],True)
+wordlabel=label('Chord words',546,79,120,ink,11,varname='wordLabel')
+for i in [words,wordlabel]:boxes[int(i[4:])-1]['box']['hidden']=1
+defer=new('deferlow',12,637,74)
+sel=new('sel 0 1',96,637,69,3,['bang','bang',''])
+mono=msg('script hide Words, script hide wordLabel, script show Glide, script show Legato, script show legatoLabel',177,624,353)
+poly=msg('script hide Glide, script hide Legato, script hide legatoLabel, script show wordLabel, script show Words',177,653,353)
+patch=new('thispatcher',548,637,95,1,['',''])
+wire(mode,defer);wire(defer,sel)
+wire(sel,mono);wire(sel,poly,1)
+wire(mono,patch);wire(poly,patch)
+wire(ready,mode)
+language=new('prepend language',717,412,124)
+wire(lang,language);wire(language,bridge)
+params['parameterbanks']={'0':dict(index=0,name='Angel',parameters=[voice,style,effort,lang,auto,fit,pitch,vol]),'1':dict(index=1,name='Voicing',parameters=[mode,glide,legato,words,'-','-','-','-'])}
+params['inherited_shortname']=1
+midi=new('midiin',12,343,60,1,['int'])
+parse=new('midiparse',12,378,108,1,['','','','int','int','int','int','int'])
+notes=new('prepend note',12,420)
+wire(midi,parse);wire(parse,notes);wire(notes,engine)
+clock=new('plugsync~',390,344,195,1,['int','int','int','float','','float','float','int','int'])
+for o,tag,x in [(0,'running',320),(6,'beat',605)]:
+ pre=new('prepend '+tag,x,420,112)
+ if o==0:
+  change=new('change',x,380)
+  wire(clock,change,o);wire(change,pre)
+ else:wire(clock,pre,o)
+ wire(pre,engine)
+out=new('plugout~',330,570,88,2,['signal','signal'])
+wire(engine,out);wire(engine,out,0,1)
+p['dependency_cache']=[dict(name='angelvoice11~.mxe64',type='mx64'),dict(name='angel-lyrics.js',type='TEXT',patcherrelativepath='.',implicit=1),dict(name='angel6.js',type='TEXT',patcherrelativepath='.',implicit=1)]
+# First in Max's box list is frontmost.
+front=[boxes[int(i[4:])-1] for i in [dice,overlay]]
+boxes[:]=front+[b for b in boxes if b not in front]
+byID={entry['box']['id']:entry['box'] for entry in boxes}
+body=json.dumps(doc,ensure_ascii=False,indent=2).encode()+b'\n\0'
+(base/'Angel.amxd').write_bytes(header+struct.pack('<I',len(body))+body)
+if __name__=='__main__':
+ for b in boxes:
+  if 'presentation_rect' in b['box']:
+   x,y,w,h=b['box']['presentation_rect'];assert x+w<=752 and y+h<=169
+ for l in lines:
+  for key in ['source','destination']:
+   obj,idx=l['patchline'][key]
+   assert idx<byID[obj]['numoutlets' if key=='source' else 'numinlets']
+ print(len(boxes),'objects,',len(lines),'connections')
