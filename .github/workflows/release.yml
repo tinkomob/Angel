@@ -23,6 +23,7 @@ jobs:
       - name: Generate the editable patch
         run: python source/device.py
       - run: node source/test-xy.cjs
+      - run: node source/test-advanced.cjs
       - name: Bundle and verify Angel.amxd
         run: python source/package.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -52,7 +53,7 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           short="${GITHUB_SHA:0:8}"
           tag="build-${GITHUB_RUN_NUMBER}-$short"
-          title="Angel v18 · Build ${GITHUB_RUN_NUMBER} · Windows x64"
+          title="Angel v25.1 · Build ${GITHUB_RUN_NUMBER} · Windows x64"
           flags=(--prerelease --latest=false)
           if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
             flags=(--latest)
@@ -60,9 +61,9 @@ jobs:
             if [[ "$head" != "$GITHUB_SHA" ]]; then flags=(--latest=false); fi
           fi
           cat > notes.md <<'END'
-          ### Angel v18 for Windows x64
+          ### Angel v25.1 for Windows x64
 
-          Requires Ableton Live 12 with Max for Live and Max 9. Includes MPE pitch bend, slide and pressure, the Voice XY pad and faster connected DiffSinger phrases.
+          Requires Ableton Live 12 with Max for Live and Max 9. Includes MPE pitch bend, slide and pressure, the Voice XY pad, faster connected DiffSinger phrases and the Advanced MIDI phrase-trigger drawer.
 
           **Classic voices** · Download **Angel.amxd** from Assets and drag it onto a MIDI track. No Python required. Enter *I love you forever*, press **Enter** and play four notes in Word mode.
 

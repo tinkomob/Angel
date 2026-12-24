@@ -28,8 +28,26 @@ struct State {
  vector<Region> edits;
  bool launched=false;
  bool ready=false,expand=false;
+ int triggerNote[5]={-1,-1,-1,-1,-1},triggerShift=0;
+ uint64_t ignoreLow=0,ignoreHigh=0;
  array<Event,512> events;
  size_t count=0;
+ void rebuildMask(){
+  ignoreLow=ignoreHigh=0;
+  for(int base:triggerNote)if(base>=0){
+   int n=max(0,min(127,base+triggerShift));
+   if(n<64)ignoreLow|=uint64_t(1)<<n;
+   else ignoreHigh|=uint64_t(1)<<(n-64);
+  }
+  for(auto &r:map.clips)r.filter(ignoreLow,ignoreHigh);
+  map.session.filter(ignoreLow,ignoreHigh);
+ }
+ void setTrigger(int which,int note){
+  triggerNote[which]=clamp(note,-1,127);rebuildMask();
+ }
+ void setShift(int shift){
+  triggerShift=clamp(shift,-24,24);rebuildMask();
+ }
  void add(Event e){
   // If DSP is off, coalesce redundant transport updates and guard against stuck keys.
   if(count && (e.name=="beat"||e.name=="spb") && events[count-1].name==e.name){events[count-1]=e;return;}
@@ -151,6 +169,13 @@ static void applyEvent(Player&p,const Event &e){
  else if(name=="volume")p.gain=clamp(f/100.,0.,1.);
  else if(name=="tempo")p.tempo(f);
  else if(name=="running")p.transport(bool(v));
+ else if(name=="restartnote")p.restartNote=clamp(v,-1,127);
+ else if(name=="startover")p.startNote=clamp(v,-1,127);
+ else if(name=="stopnote")p.stopNote=clamp(v,-1,127);
+ else if(name=="prevnote")p.prevNote=clamp(v,-1,127);
+ else if(name=="nextnote")p.nextNote=clamp(v,-1,127);
+ else if(name=="trigchannel")p.triggerChannel=clamp(v,0,16);
+ else if(name=="trigshift")p.triggerShift=clamp(v,-24,24);
 }
 static void message(Angel*x,t_symbol*sym,long ac,t_atom*av){
  string_view name(sym->s_name);
@@ -170,7 +195,9 @@ static void message(Angel*x,t_symbol*sym,long ac,t_atom*av){
  if(name=="beginmap"){s.edits.clear();return;}
  if(name=="endmap"){
   for(auto &r:s.edits)r.prepare();
-  s.map.clips.swap(s.edits);return;
+  s.map.clips.swap(s.edits);
+  for(auto &r:s.map.clips)r.filter(s.ignoreLow,s.ignoreHigh);
+  return;
  }
  if(name=="arrange"){s.map.inSession=false;return;}
  if(name=="stoppedslot"){s.map.inSession=true;s.map.session=Region{};return;}
@@ -187,8 +214,14 @@ static void message(Angel*x,t_symbol*sym,long ac,t_atom*av){
  if(name=="endsession"&&!s.edits.empty()){
   auto &r=s.edits.back();r.prepare();
   s.launched=!s.map.inSession||s.map.session.id!=r.id||abs(s.map.session.start-r.start)>.0001;
-  s.map.inSession=true;s.map.session=move(r);return;
+  s.map.inSession=true;s.map.session=move(r);
+  s.map.session.filter(s.ignoreLow,s.ignoreHigh);return;
  }
+ if(name=="restartnote"||name=="stopnote"||name=="prevnote"||name=="nextnote"||name=="startover"){
+  int which=name=="restartnote"?0:name=="stopnote"?1:name=="prevnote"?2:name=="nextnote"?3:4;
+  s.setTrigger(which,v);
+ }
+ if(name=="trigshift")s.setShift(v);
  if(name=="vocaltype"||name=="singer"||name=="expression"||name=="text"||name=="voice"||name=="language"||name=="effort"||name=="style"){
   if(name=="vocaltype")c.modern=clamp(v,0,1);
   else if(name=="singer")c.singer=clamp(v,0,1);
@@ -239,14 +272,19 @@ static void perform(Angel*x,t_object*,double**,long,double**out,long,long frames
    s.p.locate(s.map,s.events[i].value,min(.04,(frames+.5)/s.p.spb));
   if(s.launched){
    // A delayed slot notification must not fire a second attack.
-   if(s.p.autoReset)s.p.pendingReset=!(s.p.key>=0 && s.p.age<.075);
+   if(s.p.autoReset){s.p.manual=false;s.p.pendingReset=!(s.p.key>=0 && s.p.age<.075);}
    s.launched=false;
   }
+  // Start normal notes first so a transport note arriving in the same audio
+  // block acts on the newly started word, not on the previous one.
   for(size_t i=0;i<s.count;i++)if(s.events[i].name=="note"||s.events[i].name=="midi"){
    auto &e=s.events[i];
    bool raw=e.name=="midi";
+   int note=raw?e.velocity>>8:int(e.value),vel=raw?e.velocity&255:e.velocity,ch=raw?int(e.value)&15:0;
+   bool on=raw?(int(e.value)&240)==144&&vel>0:vel>0;
+   if(on&&s.p.isTransportNote(note,ch))continue;
    if(raw?((int(e.value)&240)==144 && (e.velocity&255)):e.velocity!=0){
-    s.p.match(s.map,raw?e.velocity>>8:int(e.value));
+    s.p.match(s.map,note);
     if(s.cfg.modern && s.p.planned>0 && s.selectedClip!=s.p.claimedRegion){
      s.selectedClip=s.p.claimedRegion;qelem_set(x->queue);
     }
@@ -254,6 +292,14 @@ static void perform(Angel*x,t_object*,double**,long,double**out,long,long frames
     qelem_set(x->meter);
    }
    applyEvent(s.p,e);
+  }
+  for(size_t i=0;i<s.count;i++){
+   auto &e=s.events[i];
+   if(e.name!="note"&&e.name!="midi")continue;
+   bool raw=e.name=="midi";
+   int note=raw?e.velocity>>8:int(e.value),vel=raw?e.velocity&255:e.velocity,ch=raw?int(e.value)&15:0;
+   bool on=raw?(int(e.value)&240)==144&&vel>0:vel>0;
+   if(on&&s.p.isTransportNote(note,ch))applyEvent(s.p,e);
   }
   s.count=0;g.unlock();
  }
@@ -279,7 +325,7 @@ static void* create(){
  return x;
 }
 extern "C" __declspec(dllexport) void ext_main(void*){
- klass=class_new("angelvoice18~",(method)create,(method)angel_destroy,sizeof(Angel),nullptr,0);
+ klass=class_new("angelvoice25~",(method)create,(method)angel_destroy,sizeof(Angel),nullptr,0);
  class_addmethod(klass,(method)dsp,"dsp64",A_CANT,0);
  class_addmethod(klass,(method)message,"anything",A_GIMME,0);
  class_addmethod(klass,(method)reset,"bang",0);

@@ -438,8 +438,24 @@ struct Region {
  vector<int> chord;
  vector<double> chordLengths;
  LegatoMap firstRun,loopRun;
+ vector<Gate> source;
+ uint64_t ignoreLow=0,ignoreHigh=0;
  const LegatoMap &runs(long long pass)const{return pass>0?loopRun:firstRun;}
  void prepare(){
+  source=notes;rebuild();
+ }
+ // Transport notes belong to the device, not the lyric map. Removing them
+ // keeps them from taking an ordinal or changing chord/legato grouping.
+ void filter(uint64_t low,uint64_t high){
+  ignoreLow=low;ignoreHigh=high;rebuild();
+ }
+ void rebuild(){
+  notes.clear();notes.reserve(source.size());
+  for(auto &n:source){
+   int p=max(0,min(127,n.pitch));
+   bool skip=p<64?((ignoreLow>>p)&1ULL):((ignoreHigh>>(p-64))&1ULL);
+   if(!skip)notes.push_back(n);
+  }
   double limit=(period>0?min(end,first):end)-origin;
   firstRun.build(notes,offset(0),limit);
   if(period>0)loopRun.build(notes,offset(1),first-origin);
@@ -614,7 +630,8 @@ struct Player : Voice {
  bool playing=false,autoReset=true,valid=false;
  double lastBeat=0,planned=0,tolerance=.025;
  int ordinal=-1;
- bool pendingReset=false;
+ bool pendingReset=false,manual=false;
+ int restartNote=-1,startNote=-1,stopNote=-1,prevNote=-1,nextNote=-1,triggerChannel=0,triggerShift=0,forceStart=-1;
  int claimedRegion=0;
  long long claimedCycle=-1;
  void layout(const Region*r,long long pass){
@@ -646,6 +663,9 @@ struct Player : Voice {
    r=next;planned=r->duration(lastBeat,midi,tolerance,ordinal,&pass);
   }
   if(planned>0){
+   // A manually navigated phrase yields when this note already belongs to the
+   // next clip pass or region (Live may deliver its downbeat slightly early).
+   if(manual && (r->id!=region || pass!=cycle))manual=false;
    int base=r->offset(pass),slot=base+ordinal;
    if(poly && !different && slot<int(r->chord.size()))
     ordinal=r->chord[slot]-r->chord[base];
@@ -695,10 +715,10 @@ struct Player : Voice {
  void stopNotes(){
   for(int i=0;i<activeCount;i++)voices[active[i]].lead.off(.02);
   sharedFrom=-1;key=-1;fill_n(held,128,0);serial=0;lead.off(.02);}
- void reset(){for(auto&c:channels){c.wheel=8192;c.pressure=c.slide=0;}pendingReset=false;claimedCycle=-1;index=-1;stopNotes();valid=false;}
+ void reset(){for(auto&c:channels){c.wheel=8192;c.pressure=c.slide=0;}pendingReset=false;manual=false;claimedCycle=-1;index=-1;stopNotes();valid=false;}
  void transport(bool run){
   if(playing==run)return;
-  playing=run;valid=false;gateCount=0;pendingReset=false;claimedCycle=-1;
+  playing=run;valid=false;gateCount=0;pendingReset=false;manual=false;claimedCycle=-1;
   if(!run){stopNotes();if(autoReset)index=-1;}
  }
  void locate(const Timeline &map,double beat,double ahead){
@@ -714,7 +734,8 @@ struct Player : Voice {
    // Commit a rewind only on note-on. Never rewind an active word or a
    // first note that was already matched to the incoming loop.
    bool claimed=id==claimedRegion && loop==claimedCycle && beat>=lastBeat;
-   pendingReset=!claimed;
+   if(manual)claimed=false;
+   pendingReset=!claimed;manual=false;
   }
   lastBeat=beat;valid=true;region=id;cycle=loop;
  }
@@ -759,9 +780,116 @@ struct Player : Voice {
   bank.whole[slot].swap(clips);bank.takeSlot=slot;
   return true;
  }
+ int wordAt(int syllable)const{
+  if(syllable<0||bank.starts.empty())return -1;
+  auto it=upper_bound(bank.starts.begin(),bank.starts.end(),syllable);
+  if(it==bank.starts.begin())return -1;
+  return int(it-bank.starts.begin())-1;
+ }
+ int currentWord()const{return wordAt(index);}
+ int travel(int current,int delta,int count)const{
+  return current<0?(delta>0?0:count-1):(current+delta+count)%count;
+ }
+ double timeLeft(const Voice& v)const{
+  if(v.remaining>1e5)return -1.;
+  double left=v.wholeNote?v.remaining-v.age:v.segment-v.age+v.remaining;
+  return max(.02,left);
+ }
+ // Trigger notes are transport controls, never lyric gates. Preserve held
+ // keys and the remaining gate, and only queue a position when nothing sounds.
+ void cutVoices(){
+  pendingReset=false;ordinal=-1;clipOverlap=false;sharedFrom=-1;
+  planned=0;until=0;gateIndex=0;gateCount=0;claimedCycle=-1;claimedRegion=0;
+  if(poly){
+   for(int i=0;i<activeCount;i++){
+    auto &v=voices[active[i]];v.lead.off(.02);
+    if(v.previous.release<0)v.previous.off(.02);
+   }
+   fill_n(held,128,0);key=-1;
+  }else stopNotes();
+  index=-1;
+ }
+ void prepareTransport(int target,double left){
+  pendingReset=false;ordinal=-1;clipOverlap=false;sharedFrom=-1;
+  claimedCycle=-1;claimedRegion=0;gateCount=0;gateIndex=0;
+  planned=left<0?0:left*sr/spb;manual=true;
+  forceStart=bank.starts[target];
+ }
+ void rearticulateMono(int target){
+  double left=timeLeft(*this);
+  // Treat a just-started word as fresh even when Live delivers its two
+  // simultaneous notes in adjacent audio blocks. It must not fade into the
+  // transport destination, or the old word's onset is still audible.
+  bool fresh=lead.index>=0&&lead.age<.12;
+  Head keep=previous;
+  prepareTransport(target,left);start();
+  if(fresh)previous=keep;
+ }
+ void rearticulatePoly(int slot,int target){
+  Voice &v=voices[slot];
+  double left=timeLeft(v),savedHz=v.hz;
+  int savedVel=v.velocity;
+  Head old=v.lead;
+  if(old.index>=0&&old.age<.12)old=v.previous;else old.off(.015);
+  Expression targetExpr=v.targetExpr,currentExpr=v.currentExpr;double exprLow=v.exprLow;
+  prepareTransport(target,left);
+  hz=savedHz;velocity=savedVel;start();
+  voices[slot]=static_cast<const Voice&>(*this);
+  voices[slot].previous=old;
+  voices[slot].targetExpr=targetExpr;voices[slot].currentExpr=currentExpr;voices[slot].exprLow=exprLow;
+ }
+ void transport(int action){
+  int count=int(bank.starts.size());
+  if(!count)return;
+  auto targetFor=[&](int current){
+   if(action==2)return 0;
+   if(action==0)return current<0?0:current;
+   return travel(current,action,count);
+  };
+  if(poly){
+   bool found=false;
+   for(int i=0;i<activeCount;i++){
+    int k=active[i];
+    if(!held[k])continue;
+    int target=targetFor(wordAt(voices[k].index));
+    rearticulatePoly(k,target);found=true;
+   }
+   sharedFrom=-1;
+   if(found)return;
+  }else if(key>=0&&held[key]&&lead.release<0){
+   rearticulateMono(targetFor(currentWord()));return;
+  }
+  int target=targetFor(currentWord());
+  prepareTransport(target,-1);
+  index=bank.starts[target];until=index+1;
+ }
+ void triggerStop(){
+  cutVoices();forceStart=-1;valid=false;manual=false;region=0;cycle=0;
+  lastSlot=lastRegion=-1;lastCycle=-1;
+ }
+ bool triggerChannelMatches(int ch)const{return triggerChannel==0||triggerChannel-1==ch;}
+ int effectiveNote(int note)const{
+  return note<0?-1:max(0,min(127,note+triggerShift));
+ }
+ bool isTransportNote(int midiNote,int ch)const{
+  if(!triggerChannelMatches(ch))return false;
+  int n=midiNote;
+  return (stopNote>=0&&n==effectiveNote(stopNote))||(startNote>=0&&n==effectiveNote(startNote))||
+         (restartNote>=0&&n==effectiveNote(restartNote))||
+         (nextNote>=0&&n==effectiveNote(nextNote))||(prevNote>=0&&n==effectiveNote(prevNote));
+ }
+ bool transportNote(int midiNote){
+  if(stopNote>=0&&midiNote==effectiveNote(stopNote)){triggerStop();return true;}
+  if(startNote>=0&&midiNote==effectiveNote(startNote)){transport(2);return true;}
+  if(restartNote>=0&&midiNote==effectiveNote(restartNote)){transport(0);return true;}
+  if(nextNote>=0&&midiNote==effectiveNote(nextNote)){transport(1);return true;}
+  if(prevNote>=0&&midiNote==effectiveNote(prevNote)){transport(-1);return true;}
+  return false;
+ }
  void start(){
   int count=int(bank.layers[0].size());
   if(!count)return;
+  int forced=forceStart;forceStart=-1;
   bool same=poly&&!different&&sharedFrom>=0&&frame-lastOn<=sr*.012
     && (ordinal<0 || (lastSlot==ordinal && claimedRegion==lastRegion && claimedCycle==lastCycle));
   if(autoReset && pendingReset && !same)index=-1;
@@ -772,7 +900,11 @@ struct Player : Voice {
   int gate=known?(ordinal>=0&&ordinal<gateCount?ordinal:gateIndex%gateCount):0;
   // With Reset on, use the actual MIDI slot rather than the number of
   // received note-ons. This also handles seeks and missed/muted attacks.
-  if(autoReset && ordinal>=0){
+  if(forced>=0){
+   // A queued MIDI transport start uses a word boundary, independent of the
+   // clip ordinal that happened to be under the playhead.
+   from=clamp(forced,0,count-1);gateIndex=0;
+  }else if(autoReset && ordinal>=0 && !manual){
    gateIndex=ordinal;
    if(phrasing==2 || (phrasing==1 && gateCount==int(bank.starts.size())))
     from=bank.starts[ordinal%bank.starts.size()];
@@ -790,7 +922,8 @@ struct Player : Voice {
   auto it=lower_bound(bank.starts.begin(),bank.starts.end(),from);
   bool atWord=it!=bank.starts.end()&&*it==from;
   int endWord=atWord&&it+1!=bank.starts.end()?*(it+1):count;
-  if(atWord && (phrasing==2 || (phrasing==1 && known && autoReset && gateCount==int(bank.starts.size()))))until=endWord;
+  if(atWord && ((forced>=0 && phrasing!=0) || phrasing==2 ||
+       (phrasing==1 && known && autoReset && gateCount==int(bank.starts.size()))))until=endWord;
   else if(phrasing==1&&known&&autoReset&&count>gateCount)
    until=groupEnd(from,gateCount-gate,gate);
   wholeNote=atWord && until==endWord && phrasing!=0;
@@ -812,6 +945,7 @@ struct Player : Voice {
  }
  void note(int midiNote,int vel,int ch=0){
   if(midiNote<0||midiNote>127||ch<0||ch>=16)return;
+  if(vel>0&&triggerChannelMatches(ch)&&transportNote(midiNote))return;
   int n=midiNote;
   // Same pitch on different member channels gets independent cursors.
   for(int i=0;i<128;i++)if(held[i] && noteChannel[i]==ch && notePitch[i]==midiNote){n=i;break;}

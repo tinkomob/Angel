@@ -2,9 +2,9 @@
 
 [![Build and release Angel](https://github.com/tinkomob/Angel/actions/workflows/release.yml/badge.svg)](https://github.com/tinkomob/Angel/actions/workflows/release.yml) [![Download Angel](https://img.shields.io/github/v/release/tinkomob/Angel?label=download&color=46bfa6)](https://github.com/tinkomob/Angel/releases/latest)
 
-A Max for Live instrument that sings English and Spanish lyrics from MIDI. Choose among 20 classic voices or two optional offline DiffSinger singers, play chords and follow the highlighted words as you play.
+A Max for Live instrument that sings English and Spanish lyrics from MIDI. Choose among 20 classic voices or two optional offline DiffSinger singers, play chords, follow the highlighted words and control phrase playback with dedicated MIDI notes.
 
-## Install Angel v18
+## Install Angel v25.1
 
 **Windows x64 · Ableton Live 12 · Max for Live with Max 9**. No compiler or GitHub account is required. There is no macOS build.
 
@@ -21,7 +21,7 @@ Use the release files above. GitHub’s **Source code** archives contain the bui
 2. Enter *I love you forever* and press **Enter**.
 3. Create a one-bar MIDI clip with four C3 quarter notes in 4/4. Press Play. Each note sings one word.
 
-If the external fails to load, extract the **[Windows ZIP](https://github.com/tinkomob/Angel/releases/latest/download/Angel-Windows-x64.zip)**. Keep Angel.amxd, angelvoice18~.mxe64, angel6.js, angel-lyrics.js and angel-xy.js together. Use the ZIP for editing in Max.
+If the external fails to load, extract the **[Windows ZIP](https://github.com/tinkomob/Angel/releases/latest/download/Angel-Windows-x64.zip)**. Keep Angel.amxd, angelvoice25~.mxe64, angel6.js, angel-lyrics.js and angel-xy.js together. Use the ZIP for editing in Max.
 
 ## MPE
 
@@ -29,7 +29,7 @@ Draw Pitch Bend, Slide and Pressure in Live’s MPE editor. Angel applies change
 
 ## Modern vocals on Windows x64
 
-When upgrading to v18, rerun the installer below to update the local renderer to `modern18.py`.
+The optional Modern renderer is unchanged since v18 (`modern18.py`), so an existing Modern installation needs no reinstall for v25.1. When upgrading from an earlier Modern version, rerun the installer below.
 
 **Type** starts on **Default**, which runs without Python. **Modern** uses the original DiffSinger ONNX models and vocoders locally. Voicebanks are separate downloads and are not included in the device or repository.
 
@@ -61,6 +61,9 @@ In Modern, hold a vowel with repeated letters such as `aaa uuu eee ooo`. Each gr
 
 ## Controls
 
+- Click **Advanced** at the bottom right of the lyrics panel to open the phrase-trigger drawer. It fills the same 910 × 169 device slot, so the layout stays compact; click **Done** to return to the main view. The drawer exposes seven persistent Live parameters in the **Advanced** bank: **Restart note**, **Stop note**, **Previous word note**, **Next word note**, **Trigger channel**, **Start over note** and **Global shift**. New instances start with five chromatic trigger defaults: **Start over = C0 (24)**, **Restart = C#0 (25)**, **Stop = D0 (26)**, **Previous = D#0 (27)**, **Next = E0 (28)**, **Global shift = 0 st** and **Trigger channel = All**. A one-time load migration applies these five note defaults and Global shift = 0 to instances saved with older versions; after the Live Set is saved, custom trigger values (including Off) are kept. The five note selectors and Global shift are slider-style number fields: click and drag to change a value, or hold Shift for fine control. A note field’s lowest, unfilled position shows `-` and means Off.
+- The five note fields are transport commands, not lyric triggers: they are never sung and do not need to be held. Their **effective** pitches (base note plus Global shift) are reserved and excluded from the clip’s lyric map, so trigger notes never take a word ordinal or alter chord, legato or Fit grouping. If Global shift moves triggers, transpose any trigger notes inside a MIDI clip to the shifted pitches; the base note fields stay unchanged for readability. Set a field to the exact note shown in Live (`C0` is MIDI 24; `D0` will not react to C0). While a normal note is held, **Restart note** re-articulates the current word from its beginning; **Start over note** restarts the whole phrase from word one and continues in order; **Previous word note** and **Next word note** move the current word by one and wrap. The held key, its pitch and the remaining gate time stay unchanged. When no note is held, these triggers only move the phrase cursor without sounding (Restart cues the current/last word, Start over cues word one); the next played note starts at that word. **Stop note** fades all voices and releases held gates immediately. Trigger note-offs are ignored. A trigger placed on the same onset as a normal note applies to the word that note starts. In Poly, each held voice moves relative to its own current word, while Start over resets every held voice to word one. In a clip, a held note keeps its original remaining gate after navigation. With **Reset when clip ends** On, a trigger takes over the word order for the rest of that clip pass; the next loop or clip-region change resumes clip-position mapping, even when the loop’s first note arrives slightly early. With Reset Off, the navigated order continues across clip boundaries. Stop releases the manual override immediately.
+- **Global shift** transposes all five effective trigger notes together by −24…+24 semitones (clamped to MIDI 0–127). Drag it down and every trigger moves down by the same amount; for example, −2 moves defaults C0–E0 down to A♯−1–D0. Note names shown by the drag controls follow Live’s convention: **C3 is middle C (MIDI 60)**, so **C0 is MIDI 24**. Base values are MIDI note numbers 0–127, with −1 as Off. **Trigger channel** limits all five triggers to one MIDI channel (1–16) or listens on **All**; the same pitches on other channels remain normal sung notes. This is useful for split keyboards and MPE setups. If two actions share an effective note, **Stop** takes priority over **Start over**, then **Restart**, **Next** and **Previous**. Triggers work in Mono and Poly, in Default and Modern, and do not require rerendering.
 - Drag **Voice XY** while holding a note or chord. Left darkens the voice and right adds brightness. Up increases vibrato and down reduces it. Double-click to return to the original sound. The separate Tone and Vibrato fields below the pad support automation and MIDI mapping. Both axes run during playback without starting a new render.
 
 - Glide, Volume and Pitch use continuous automation in Live. Pitch accepts fractional semitones. Glide keeps its 0–2000 ms range with a quadratic response for fine adjustment at short times. Menus and switches expose their named discrete values. Existing instances in saved sets may keep the old parameter types.
@@ -89,6 +92,7 @@ node source/test-bridge.cjs
 node source/test-lyrics.cjs
 python source/device.py
 node source/test-xy.cjs
+node source/test-advanced.cjs
 python source/package.py
 ```
 

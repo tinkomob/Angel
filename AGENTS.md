@@ -13,7 +13,7 @@ Angel is a Windows x64 Max for Live singing instrument for Ableton Live 12 and M
 - `angel6.js`, `angel-lyrics.js`, and `angel-xy.js` implement Live API and device interface behavior.
 - `source/install-modern.py` and `source/setup.ps1` install the optional Modern runtime and voicebanks on Windows.
 - `source/package.py` embeds the native external, JavaScript dependencies, and third-party notices into the distributable device and ZIP.
-- `source/check.cpp`, `source/test-bridge.cjs`, `source/test-lyrics.cjs`, and `source/test-xy.cjs` exercise native behavior and simulated Max interactions.
+- `source/check.cpp`, `source/test-bridge.cjs`, `source/test-lyrics.cjs`, `source/test-xy.cjs`, and `source/test-advanced.cjs` exercise native behavior and simulated Max interactions.
 - `.github/workflows/release.yml` builds on each push and publishes verified assets.
 
 ## Build and verification
@@ -27,6 +27,7 @@ node source/test-bridge.cjs
 node source/test-lyrics.cjs
 python source/device.py
 node source/test-xy.cjs
+node source/test-advanced.cjs
 python source/package.py
 git diff --check
 ```
@@ -39,7 +40,7 @@ The local optional DiffSinger integration check is `& "$env:TEMP/angel-build/Rel
 
 - Preserve the device's compact, horizontal presentation and make new controls fit Ableton's device slot.
 - Treat parameter identifiers, order, type, range, and defaults as part of saved Live Set compatibility. Update them deliberately in `source/instrument.json` and the generator. Avoid renumbering or reusing identifiers. Existing Live Sets may retain old parameter types.
-- Keep presentation, control routing, embedded dependency declarations, and generated `Angel.amxd` in sync. The generated collective bundles `angelvoice18~.mxe64`, `angel6.js`, `angel-lyrics.js`, and `angel-xy.js`.
+- Keep presentation, control routing, embedded dependency declarations, and generated `Angel.amxd` in sync. The generated collective bundles `angelvoice25~.mxe64`, `angel6.js`, `angel-lyrics.js`, and `angel-xy.js`.
 - Keep real-time audio processing bounded and allocation-free. Do file access, model inference, and expensive preparation on the background worker. Transfer completed results safely to the audio thread.
 - Preserve MIDI clock, tempo, note duration, clip boundaries, transport restart, reset behavior, and arrangement or Session clip tracking when changing playback scheduling.
 - MPE uses MIDI channels and running status. Keep per-channel pitch bend, slide (CC74), pressure, note ownership, and note-off independent in Poly. Verify Mono and Poly after changes to MIDI parsing or expression.

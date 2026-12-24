@@ -6,4 +6,4 @@ cmake --build $build --config Release --target check --parallel 8 *> "$build/bui
 if($LASTEXITCODE){Get-Content "$build/build.log" | Select-String 'error ' | Select-Object -First 10;throw "build"}
 Push-Location $build
 try { & ./Release/check.exe; if($LASTEXITCODE){throw "Test $LASTEXITCODE"} } finally {Pop-Location}
-Copy-Item "$build/speech/Release/angelvoice18~.mxe64" "$PSScriptRoot/.."
+Copy-Item "$build/speech/Release/angelvoice25~.mxe64" "$PSScriptRoot/.."

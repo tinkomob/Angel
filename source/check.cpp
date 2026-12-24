@@ -326,6 +326,216 @@ static int checkModern(){
  }
  return 0;
 }
+static int triggerTest(){
+ Player p;p.bank.render(Settings{});
+ if(p.bank.starts!=vector<int>{0,1,2,3})return 150;
+ p.restartNote=36;p.startNote=35;p.stopNote=37;p.prevNote=38;p.nextNote=39;
+ double heldHz=440.*exp2((60-69)/12.);
+ // An idle Next only cues the phrase; the trigger itself stays silent.
+ p.note(39,100,2);
+ if(p.lead.index!=-1||p.key!=-1||p.held[39]!=0||p.index!=p.bank.starts[0])return 151;
+ p.note(39,0,2);p.note(60,100,2);
+ if(p.lead.index!=0||p.key!=60||p.held[60]!=100||p.index!=p.bank.starts[0])return 152;
+ for(int i=0;i<1000;i++)p.sample();
+ // Transport notes re-articulate the held note, never the trigger pitch.
+ p.note(39,100,2);
+ if(p.lead.index!=1||p.index!=p.bank.starts[1]||p.key!=60||p.held[60]!=100||p.held[39]!=0)return 153;
+ if(abs(p.hz-heldHz)>.01||p.previous.release<0)return 154;
+ p.note(39,0,2);
+ // Previous moves backward, then wraps from the first word to the last.
+ p.note(38,100,2);
+ if(p.lead.index!=0||p.index!=p.bank.starts[0]||p.key!=60||p.held[60]!=100)return 155;
+ if(abs(p.hz-heldHz)>.01)return 156;
+ p.note(38,0,2);p.note(38,100,2);
+ if(p.lead.index!=3||p.index!=p.bank.starts[3]||p.key!=60)return 157;
+ p.note(38,0,2);p.note(39,100,2);
+ if(p.lead.index!=0||p.key!=60)return 158;
+ p.note(39,0,2);p.note(39,100,2);
+ if(p.lead.index!=1)return 159;
+ // Restart re-articulates the current held word (word 1) from its start.
+ p.note(36,100,2);
+ if(p.lead.index!=1||p.index!=p.bank.starts[1]||p.key!=60||p.held[36]!=0)return 160;
+ p.note(36,0,2);
+ // Start over restarts the whole phrase at word zero.
+ p.note(35,100,2);
+ if(p.lead.index!=0||p.index!=p.bank.starts[0]||p.key!=60||p.held[35]!=0)return 206;
+ p.note(35,0,2);p.note(60,0,2);
+ if(p.key!=-1||p.held[60]!=0||p.lead.release<0)return 161;
+ for(int i=0;i<6000;i++)p.sample();
+ if(p.lead.index!=-1)return 162;
+ // Idle Previous cues the last word without sounding; Next note sings it.
+ p.note(38,100,2);
+ if(p.lead.index!=-1||p.key!=-1||p.index!=p.bank.starts[3])return 163;
+ p.note(60,100,2);
+ if(p.lead.index!=3)return 164;
+ // Stop cuts and rewinds; its trigger is momentary and old key-ups are ignored.
+ p.note(37,100,2);
+ if(p.index!=-1||p.key!=-1||p.held[60]!=0||p.held[37]!=0)return 165;
+ p.note(37,0,2);p.note(60,0,2);
+ for(int i=0;i<2500;i++)p.sample();
+ if(p.lead.index!=-1||p.activeCount!=0)return 166;
+ p.note(60,100,2);
+ if(p.lead.index!=0||p.key!=60)return 167;
+ p.note(60,0,2);
+ // A trigger on another channel remains a normal sung note.
+ p.triggerChannel=2;p.note(39,100,0);
+ if(p.lead.index!=1||p.key!=39||p.held[39]!=100||p.index!=p.bank.starts[1])return 168;
+ p.note(39,0,0);
+ p.reset();p.silence();
+ p.note(39,100,1);
+ if(p.lead.index!=-1||p.key!=-1||p.held[39]!=0)return 169;
+ p.note(60,100,1);
+ if(p.lead.index!=0)return 170;
+ p.note(60,0,1);
+ for(int i=0;i<6000;i++)p.sample();
+ // Channel All listens everywhere; Stop wins if two actions share a note.
+ p.triggerChannel=0;p.note(60,100,5);
+ if(p.lead.index!=1)return 171;
+ p.note(38,100,5);
+ if(p.lead.index!=0||p.key!=60)return 172;
+ p.note(38,0,5);p.note(60,0,5);
+ p.restartNote=36;p.stopNote=36;
+ p.note(60,100,0);
+ if(p.lead.index!=1)return 173;
+ p.note(36,100,0);
+ if(p.index!=-1||p.key!=-1||p.held[60]!=0||p.held[36]!=0)return 174;
+ // Poly: every held voice moves by one word while its key and pitch stay put.
+ p.restartNote=36;p.startNote=35;p.stopNote=37;p.prevNote=38;p.nextNote=39;p.triggerChannel=0;
+ p.setPoly(true);p.different=true;p.reset();p.silence();
+ p.note(60,100,0);p.note(64,100,0);
+ if(p.voices[60].lead.index!=0||p.voices[64].lead.index!=1||p.activeCount!=2)return 175;
+ for(int i=0;i<1000;i++)p.sample();
+ p.note(39,100,0);
+ if(p.voices[60].lead.index!=1||p.voices[64].lead.index!=2||p.activeCount!=2)return 176;
+ if(p.held[60]!=100||p.held[64]!=100||p.held[39]!=0||p.key!=64)return 177;
+ if(abs(p.voices[60].hz-440.*exp2((60-69)/12.))>.01||abs(p.voices[64].hz-440.*exp2((64-69)/12.))>.01)return 178;
+ p.note(38,100,0);
+ if(p.voices[60].lead.index!=0||p.voices[64].lead.index!=1||p.held[60]!=100||p.held[64]!=100)return 179;
+ p.note(36,100,0);
+ if(p.voices[60].lead.index!=0||p.voices[64].lead.index!=1)return 207;
+ p.note(35,100,0);
+ if(p.voices[60].lead.index!=0||p.voices[64].lead.index!=0)return 180;
+ p.note(36,0,0);p.note(35,0,0);p.note(39,0,0);p.note(64,0,0);
+ if(p.held[60]!=100||p.held[64]!=0)return 181;
+ p.note(37,100,0);
+ if(p.index!=-1||p.held[60]!=0||p.held[37]!=0)return 182;
+ for(int i=0;i<6000;i++)p.sample();
+ if(p.activeCount||p.highlights()[0])return 183;
+ // In a clip, a held note keeps its original remaining gate after navigation.
+ Player q;q.bank.render(Settings{});
+ Timeline map;Region region{0,16,8,8,301};
+ region.notes={{0,60,1},{1,62,1},{2,64,1},{3,65,1}};region.prepare();map.clips.push_back(region);
+ q.restartNote=36;q.startNote=35;q.nextNote=39;q.transport(true);q.locate(map,0,.002);q.match(map,60);q.note(60,100);
+ double gate=q.spb/q.sr,left=gate*.75;
+ for(int i=0;i<int(q.spb*.25);i++)q.sample();
+ q.note(39,100,0);
+ if(q.lead.index!=1||q.key!=60||q.held[39]!=0)return 184;
+ if(abs(q.segment-left)>.01||abs(q.hz-heldHz)>.01)return 185;
+ q.note(39,0,0);q.note(36,100,0);
+ if(q.lead.index!=1||abs(q.segment-left)>.01)return 208;
+ q.note(36,0,0);q.note(35,100,0);
+ if(q.lead.index!=0||abs(q.segment-left)>.01)return 186;
+ q.note(35,0,0);q.note(60,0,0);
+ if(q.key!=-1||q.lead.release<0)return 187;
+ // An idle cue overrides one upcoming clip-mapped word, then the trigger releases.
+ Player r;r.bank.render(Settings{});r.nextNote=39;r.transport(true);
+ r.note(39,100,0);
+ r.locate(map,1,.002);r.match(map,62);r.note(62,100,0);
+ if(r.lead.index!=0||r.held[39]!=0)return 188;
+ r.note(62,0,0);r.locate(map,2,.002);r.match(map,64);r.note(64,100,0);
+ if(r.lead.index!=1)return 189;
+ r.note(64,0,0);r.locate(map,8,.002);r.match(map,60);r.note(60,100,0);
+ if(r.lead.index!=0)return 190;
+ // A trigger arriving in the same audio block acts on the newly started word:
+ // "forever" is word 3, so Previous must lead to "you" (word 2), not "love".
+ Player s;s.bank.render(Settings{});s.prevNote=38;s.nextNote=39;
+ for(int word=0;word<3;word++){
+  s.note(60,100,0);
+  if(s.lead.index!=word)return 191;
+  s.note(60,0,0);
+  for(int i=0;i<6000;i++)s.sample();
+ }
+ s.note(60,100,0);
+ if(s.lead.index!=3)return 192;
+ s.note(38,100,0);
+ if(s.lead.index!=2||s.key!=60||s.held[38]!=0||abs(s.hz-heldHz)>.01)return 193;
+ if(s.previous.index!=-1)return 194;
+ // The same onset can arrive in adjacent audio blocks; the fresh word must
+ // still be dropped instead of fading its opening into the destination word.
+ Player s2;s2.bank.render(Settings{});s2.prevNote=38;
+ for(int word=0;word<3;word++){
+  s2.note(60,100,0);s2.note(60,0,0);
+  for(int i=0;i<6000;i++)s2.sample();
+ }
+ s2.note(60,100,0);
+ for(int i=0;i<128;i++)s2.sample();
+ if(s2.lead.index!=3||s2.lead.age<=0)return 201;
+ s2.note(38,100,0);
+ if(s2.lead.index!=2||s2.previous.index!=-1)return 202;
+ // Reset when clip ends still wins when its first note is matched slightly
+ // early while a Previous/Next override is active.
+ Player t;t.bank.render(Settings{});t.nextNote=39;t.autoReset=true;t.transport(true);
+ t.locate(map,0,.003);t.match(map,60);t.note(60,100,0);t.note(60,0,0);
+ t.locate(map,1,.003);t.match(map,60);t.note(60,100,0);
+ t.note(39,100,0);
+ if(t.lead.index!=2||!t.manual)return 195;
+ t.note(39,0,0);t.note(60,0,0);
+ t.locate(map,7.99,.003);t.match(map,60);
+ if(t.claimedCycle!=1||t.manual)return 196;
+ t.note(60,100,0);
+ if(t.lead.index!=0)return 197;
+ t.locate(map,8.0,.003);
+ if(t.manual||t.lead.index!=0)return 198;
+ // Poly: simultaneous chord and trigger drop both unheard heads and navigate
+ // each held voice from its newly mapped word.
+ Player u;u.bank.render(Settings{});u.prevNote=38;u.setPoly(true);u.different=true;
+ u.note(60,100,0);u.note(64,100,0);
+ u.note(38,100,0);
+ if(u.voices[60].lead.index!=3||u.voices[64].lead.index!=0)return 199;
+ if(u.voices[60].previous.index!=-1||u.voices[64].previous.index!=-1)return 200;
+ // Trigger notes embedded in a clip must not take a clip-map ordinal:
+ // the normal C3 at beat 3 is still word 3 (forever), so Previous is "you".
+ Region raw{0,16,8,8,401};
+ raw.notes={{0,60,1},{1,62,1},{2,64,1},{3,24,1},{3,25,1},{3,26,1},{3,27,1},{3,28,1},{3,60,1}};
+ raw.prepare();uint64_t defaultTriggers=0;for(int n=24;n<=28;n++)defaultTriggers|=uint64_t(1)<<n;
+ raw.filter(defaultTriggers,0);
+ if(raw.notes.size()!=4)return 203;
+ Timeline clipped;clipped.clips.push_back(raw);
+ Player w;w.bank.render(Settings{});w.prevNote=24;w.transport(true);
+ for(int beat=0;beat<3;beat++){
+  w.locate(clipped,beat,.003);w.match(clipped,beat==0?60:beat==1?62:64);
+  w.note(beat==0?60:beat==1?62:64,100,0);w.note(beat==0?60:beat==1?62:64,0,0);
+ }
+ w.locate(clipped,3,.003);w.match(clipped,60);w.note(60,100,0);
+ if(w.lead.index!=3)return 204;
+ w.note(24,100,0);
+ if(w.lead.index!=2||w.key!=60||w.held[24]!=0)return 205;
+ // Restart cues the current/last word when silent; Start over cues word zero.
+ Player x;x.bank.render(Settings{});x.restartNote=24;x.startNote=25;
+ x.note(60,100,0);x.note(60,0,0);
+ for(int i=0;i<6000;i++)x.sample();
+ x.note(60,100,0);x.note(60,0,0);
+ for(int i=0;i<6000;i++)x.sample();
+ x.note(24,100,0);
+ if(x.lead.index!=-1||x.key!=-1||x.index!=x.bank.starts[1])return 209;
+ x.note(24,0,0);x.note(25,100,0);
+ if(x.lead.index!=-1||x.key!=-1||x.index!=x.bank.starts[0])return 210;
+ x.note(25,0,0);x.note(60,100,0);
+ if(x.lead.index!=0)return 211;
+ // Global shift transposes every trigger pitch and clamps at the MIDI range.
+ Player sh;sh.bank.render(Settings{});sh.restartNote=24;sh.startNote=25;sh.triggerShift=-2;
+ if(sh.isTransportNote(24,0)||!sh.isTransportNote(22,0)||!sh.isTransportNote(23,0))return 212;
+ sh.note(60,100,0);sh.note(60,0,0);sh.note(60,100,0);
+ if(sh.lead.index!=1)return 213;
+ sh.note(23,100,0);
+ if(sh.lead.index!=0||sh.key!=60||sh.held[23]!=0)return 214;
+ sh.note(23,0,0);
+ if(sh.isTransportNote(24,0))return 215;
+ sh.triggerShift=24;sh.startNote=100;sh.restartNote=120;
+ if(!sh.isTransportNote(124,0)||!sh.isTransportNote(127,0)||sh.isTransportNote(126,0))return 216;
+ cout<<"PASS: Start over, Restart current word, global shift, transport, clip gate, channel filter and Poly"<<endl;
+ return 0;
+}
 int main(int argc,char** argv){
  if(argc==3 && string(argv[1])=="--priority")return priorityTest(atoi(argv[2]));
  if(int result=mpeTest())return result;
@@ -334,6 +544,7 @@ int main(int argc,char** argv){
  if(argc==3 && string(argv[1])=="--vowels")return vowelTest(atoi(argv[2]));
  if(argc==3 && string(argv[1])=="--speed")return speedTest(atoi(argv[2]));
  if(argc==2 && string(argv[1])=="--modern")return checkModern();
+ if(int result=triggerTest())return result;
  Player xy;xy.bank.render(Settings{});
  if(!checkXY(xy))return 106;
  cout<<"PASS: XY drag, independent axes, held note and poly highlights"<<endl;
